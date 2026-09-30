@@ -12,6 +12,8 @@ import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 import com.anthropic.models.messages.Message;
 import com.anthropic.models.messages.MessageCreateParams;
 import com.anthropic.models.messages.OutputConfig;
+import com.home.Domain.AiCommentary;
+import com.home.Repository.AiCommentaryRepository;
 import com.home.ai.CropCommentaryPrompt;
 
 /**
@@ -25,22 +27,25 @@ import com.home.ai.CropCommentaryPrompt;
  *
  * Results are cached per (commodity, year, report period): a report's figures
  * don't change once published, so we generate the commentary once and serve it
- * from memory until the next report shifts the period. Fails soft — if the API
- * key isn't configured or the call errors, the summary page just omits the blurb.
+ * from memory (backed by the ai_commentary table, so it survives restarts) until
+ * the next report shifts the period. Fails soft — if the API key isn't configured
+ * or the call errors, the summary page just omits the blurb.
  */
 @Service
 public class CropCommentaryService {
 
 	private final UsdaReportsService reports;
+	private final AiCommentaryRepository repo;
 	private final String apiKey;
 	private volatile AnthropicClient client;                 // built lazily on first use
 
 	/** key: COMMODITY|year|latestPeriod → generated commentary. */
 	private final Map<String, Commentary> cache = new ConcurrentHashMap<>();
 
-	public CropCommentaryService(UsdaReportsService reports,
+	public CropCommentaryService(UsdaReportsService reports, AiCommentaryRepository repo,
 			@Value("${anthropic.api.key:}") String apiKey) {
 		this.reports = reports;
+		this.repo = repo;
 		this.apiKey = apiKey == null ? "" : apiKey.trim();
 	}
 
@@ -101,6 +106,12 @@ public class CropCommentaryService {
 		Commentary cached = cache.get(cacheKey);
 		if (cached != null) return cached;
 
+		Commentary stored = loadStored(cacheKey);
+		if (stored != null) {
+			cache.put(cacheKey, stored);
+			return stored;
+		}
+
 		try {
 			MessageCreateParams params = MessageCreateParams.builder()
 				.model("claude-opus-4-8")
@@ -122,11 +133,39 @@ public class CropCommentaryService {
 			}
 			Commentary out = new Commentary(text, "claude-opus-4-8", LocalDateTime.now().toString(), true);
 			cache.put(cacheKey, out);
+			store(cacheKey, out);
 			return out;
 		} catch (Exception e) {
 			System.err.println("[COMMENTARY] generation failed: "
 				+ e.getClass().getSimpleName() + " - " + e.getMessage());
 			return new Commentary("AI commentary is unavailable right now.", null, null, false);
+		}
+	}
+
+	/** Stored recap for this key, or null. A DB error just means we regenerate. */
+	private Commentary loadStored(String cacheKey) {
+		try {
+			return repo.findByCacheKey(cacheKey)
+				.map(r -> new Commentary(r.getCommentary(), r.getModel(),
+					r.getGeneratedAt() == null ? null : r.getGeneratedAt().toString(), true))
+				.orElse(null);
+		} catch (Exception e) {
+			System.err.println("[COMMENTARY] load failed: " + e.getMessage());
+			return null;
+		}
+	}
+
+	/** Persist a fresh recap; a failure (e.g. a concurrent insert) only costs the DB copy. */
+	private void store(String cacheKey, Commentary c) {
+		try {
+			AiCommentary row = new AiCommentary();
+			row.setCacheKey(cacheKey);
+			row.setCommentary(c.commentary());
+			row.setModel(c.model());
+			row.setGeneratedAt(LocalDateTime.parse(c.generatedAt()));
+			repo.save(row);
+		} catch (Exception e) {
+			System.err.println("[COMMENTARY] save failed: " + e.getMessage());
 		}
 	}
 

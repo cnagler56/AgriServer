@@ -26,4 +26,9 @@ COPY --chown=spring:spring wasde ./wasde
 
 EXPOSE 8080
 
+# Cap JVM memory. Railway bills RAM by usage, and without a cap the JVM sizes its
+# heap off the container limit. SerialGC has the smallest footprint for a
+# low-traffic single-instance app. A Railway JAVA_TOOL_OPTIONS variable overrides this.
+ENV JAVA_TOOL_OPTIONS="-Xmx256m -XX:MaxMetaspaceSize=160m -Xss512k -XX:+UseSerialGC"
+
 ENTRYPOINT ["java", "-jar", "app.jar"]

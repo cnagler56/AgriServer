@@ -4,6 +4,9 @@ import java.net.URI;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.Month;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -33,13 +36,17 @@ import com.home.Domain.CommodityPrice;
  *   Live Cattle:    G J M Q V Z     (Feb, Apr, Jun, Aug, Oct, Dec)
  *   Lean Hogs:      G J K M N Q V Z (Feb, Apr, May, Jun, Jul, Aug, Oct, Dec)
  *
- * In-memory cache with a 5-minute TTL keyed by Yahoo symbol — the cache survives
- * across calls so the contract list is essentially free after the first hit.
+ * In-memory cache keyed by Yahoo symbol, refreshed hourly 9am–2pm Central and held
+ * overnight — the cache survives across calls so the contract list is essentially
+ * free after the first hit.
  */
 @Service
 public class PriceService {
 
-	private static final long CACHE_TTL_SECONDS = 300;            // 5 minutes
+	/** Quotes refresh at the top of each hour, 9am–2pm Central (see lastRefreshBoundary). */
+	private static final ZoneId MARKET_ZONE = ZoneId.of("America/Chicago");
+	private static final int REFRESH_FIRST_HOUR = 9;
+	private static final int REFRESH_LAST_HOUR = 14;
 	private static final int CONTRACTS_PER_COMMODITY = 5;
 	/** Extra candidates we try beyond the 5 we keep, to cover expired/gap contracts. */
 	private static final int CONTRACT_BUFFER = 4;
@@ -154,12 +161,31 @@ public class PriceService {
 		String symbol = buildSymbol(cfg, c);
 		CachedQuote hit = cache.get(symbol);
 		long now = Instant.now().getEpochSecond();
-		if (hit != null && (now - hit.fetchedAt) < CACHE_TTL_SECONDS) {
+		if (hit != null && hit.fetchedAt >= lastRefreshBoundary()) {
 			return hit.price;
 		}
 		CommodityPrice fresh = fetchFromYahoo(cfg, c, symbol);
 		cache.put(symbol, new CachedQuote(fresh, now));
 		return fresh;
+	}
+
+	/**
+	 * Epoch second of the most recent refresh boundary: the top of each hour from
+	 * {@link #REFRESH_FIRST_HOUR} to {@link #REFRESH_LAST_HOUR} Central. Outside that
+	 * window it's the last boundary of the previous window (e.g. 7am → yesterday 2pm),
+	 * so quotes fetched after the 2pm refresh are served until 9am the next day.
+	 */
+	private static long lastRefreshBoundary() {
+		ZonedDateTime now = ZonedDateTime.now(MARKET_ZONE);
+		ZonedDateTime boundary;
+		if (now.getHour() < REFRESH_FIRST_HOUR) {
+			boundary = now.minusDays(1).truncatedTo(ChronoUnit.DAYS).withHour(REFRESH_LAST_HOUR);
+		} else if (now.getHour() > REFRESH_LAST_HOUR) {
+			boundary = now.truncatedTo(ChronoUnit.DAYS).withHour(REFRESH_LAST_HOUR);
+		} else {
+			boundary = now.truncatedTo(ChronoUnit.HOURS);
+		}
+		return boundary.toEpochSecond();
 	}
 
 	private static String buildSymbol(CommodityConfig cfg, Contract c) {

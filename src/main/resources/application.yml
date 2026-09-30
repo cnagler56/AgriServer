@@ -17,6 +17,12 @@ spring:
     url: ${SPRING_DATASOURCE_URL:${DB_URL:}}
     username: ${SPRING_DATASOURCE_USERNAME:${DB_USER:root}}
     password: ${SPRING_DATASOURCE_PASSWORD:${DB_PASSWORD:}}
+    # Close pooled connections after a minute unused instead of holding 10 open
+    # forever. Railway counts open DB connections as activity, so an idle pool
+    # would keep the service from sleeping. Costs one connect on the next request.
+    hikari:
+      minimum-idle: 0
+      idle-timeout: 60000
 
   servlet:
     multipart:
