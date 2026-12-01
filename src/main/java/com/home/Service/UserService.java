@@ -78,6 +78,10 @@ public class UserService {
      * Throws 409 CONFLICT if the email is already on file.
      */
     public User register(User incoming) {
+        // Sign-up always creates a new row. A non-null id would make save()
+        // merge onto (overwrite) that existing account.
+        incoming.setUserId(null);
+
         if (incoming.getEmail() == null || incoming.getEmail().isBlank())
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email is required");
         if (incoming.getPassword() == null || incoming.getPassword().isBlank())
