@@ -1,14 +1,12 @@
 package com.home.playoffs;
 
 import java.time.Duration;
-import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CookieValue;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -42,10 +40,10 @@ public class PlayoffAuthController {
     }
 
     /** What the browser sees about a player. Never includes the password hash. */
-    public record PlayerView(Long id, String displayName, String email) {
-        static PlayerView of(PlayoffUser u) {
-            return new PlayerView(u.getId(), u.getDisplayName(), u.getEmail());
-        }
+    public record PlayerView(Long id, String displayName, String email, boolean admin) {}
+
+    private PlayerView view(PlayoffUser u) {
+        return new PlayerView(u.getId(), u.getDisplayName(), u.getEmail(), auth.isAdmin(u));
     }
 
     public record RegisterRequest(String email, String displayName, String password) {}
@@ -67,7 +65,7 @@ public class PlayoffAuthController {
     @GetMapping("/me")
     public ResponseEntity<PlayerView> me(@CookieValue(name = COOKIE_NAME, required = false) String token) {
         return auth.findPlayerByToken(token)
-            .map(u -> ResponseEntity.ok(PlayerView.of(u)))
+            .map(u -> ResponseEntity.ok(view(u)))
             .orElseGet(() -> ResponseEntity.status(401).build());
     }
 
@@ -79,18 +77,12 @@ public class PlayoffAuthController {
             .build();
     }
 
-    /** Spring Boot hides exception messages by default, so return ours explicitly. */
-    @ExceptionHandler(PlayoffAuthException.class)
-    public ResponseEntity<Map<String, String>> onAuthError(PlayoffAuthException e) {
-        return ResponseEntity.status(e.getStatus()).body(Map.of("message", e.getMessage()));
-    }
-
     private ResponseEntity<PlayerView> withSession(PlayoffUser u) {
         String token = auth.createSession(u.getId());
         return ResponseEntity.ok()
             .header(HttpHeaders.SET_COOKIE,
                 cookie(token, Duration.ofDays(PlayoffAuthService.SESSION_LIFETIME_DAYS)).toString())
-            .body(PlayerView.of(u));
+            .body(view(u));
     }
 
     private ResponseCookie cookie(String value, Duration maxAge) {

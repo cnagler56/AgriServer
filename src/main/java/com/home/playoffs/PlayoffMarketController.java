@@ -1,0 +1,115 @@
+package com.home.playoffs;
+
+import java.util.List;
+
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.home.playoffs.PlayoffViews.LeaderRow;
+import com.home.playoffs.PlayoffViews.MarketView;
+import com.home.playoffs.PlayoffViews.PlaceResult;
+import com.home.playoffs.PlayoffViews.PortfolioView;
+import com.home.playoffs.PlayoffViews.QuoteResult;
+import com.home.playoffs.PlayoffViews.RulesView;
+import com.home.playoffs.PlayoffViews.TeamView;
+
+/** Player endpoints for the trading game. Every one needs a signed-in player. */
+@RestController
+@RequestMapping("/playoffs")
+public class PlayoffMarketController {
+
+    private final PlayoffAuthService auth;
+    private final PlayoffMarketService market;
+    private final PlayoffSyncService sync;
+    private final PlayoffScoresService scores;
+    private final PlayoffSettingsService settings;
+
+    public PlayoffMarketController(PlayoffAuthService auth, PlayoffMarketService market, PlayoffSyncService sync,
+                                   PlayoffScoresService scores, PlayoffSettingsService settings) {
+        this.auth = auth;
+        this.market = market;
+        this.sync = sync;
+        this.scores = scores;
+        this.settings = settings;
+    }
+
+    public record OrderRequest(Long teamId, PlayoffOrder.Side side, Long price, Long quantity) {}
+
+    /** A bid, an offer, or both. Leave a side's fields null to skip it. */
+    public record QuoteRequest(Long teamId, Long bidPrice, Long bidQuantity, Long offerPrice, Long offerQuantity) {}
+
+    @GetMapping("/market")
+    public MarketView market(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        PlayoffUser p = auth.requirePlayer(token);
+        // The very first visit has no teams yet; load them before answering.
+        if (!sync.hasTeams()) {
+            try { sync.syncNow(); } catch (PlayoffException ignored) { /* show an empty market with the sync message */ }
+        } else {
+            sync.syncIfStale();
+        }
+        return market.marketView(p.getId());
+    }
+
+    @GetMapping("/teams/{teamId}")
+    public TeamView team(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                         @PathVariable Long teamId) {
+        PlayoffUser p = auth.requirePlayer(token);
+        sync.syncIfStale();
+        return market.teamView(p.getId(), teamId);
+    }
+
+    @PostMapping("/orders")
+    public PlaceResult placeOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                  @RequestBody OrderRequest req) {
+        PlayoffUser p = auth.requirePlayer(token);
+        return market.placeOrder(p.getId(), req.teamId(), req.side(), req.price(), req.quantity());
+    }
+
+    @PostMapping("/quotes")
+    public QuoteResult placeQuote(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                  @RequestBody QuoteRequest req) {
+        PlayoffUser p = auth.requirePlayer(token);
+        return market.placeQuote(p.getId(), req.teamId(), req.bidPrice(), req.bidQuantity(),
+            req.offerPrice(), req.offerQuantity());
+    }
+
+    @DeleteMapping("/orders/{orderId}")
+    public ResponseEntity<Void> cancelOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                            @PathVariable Long orderId) {
+        PlayoffUser p = auth.requirePlayer(token);
+        market.cancelOrder(p.getId(), orderId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/portfolio")
+    public PortfolioView portfolio(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        PlayoffUser p = auth.requirePlayer(token);
+        sync.syncIfStale();
+        return market.portfolioView(p.getId());
+    }
+
+    @GetMapping("/leaderboard")
+    public List<LeaderRow> leaderboard(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        PlayoffUser p = auth.requirePlayer(token);
+        return market.leaderboard(p.getId());
+    }
+
+    @GetMapping("/scores")
+    public PlayoffScoresService.ScoresView scores(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requirePlayer(token);
+        return scores.current();
+    }
+
+    @GetMapping("/rules")
+    public RulesView rules(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requirePlayer(token);
+        return market.rules(settings.get());
+    }
+}

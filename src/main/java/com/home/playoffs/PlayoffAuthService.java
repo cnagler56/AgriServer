@@ -2,12 +2,16 @@ package com.home.playoffs;
 
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import jakarta.transaction.Transactional;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -31,12 +35,39 @@ public class PlayoffAuthService {
     private final PlayoffSessionRepository sessions;
     private final PasswordEncoder passwordEncoder;
     private final SecureRandom random = new SecureRandom();
+    private final Set<String> adminEmails;
 
+    /**
+     * @param adminEmails comma-separated player emails that get the commissioner
+     *        (admin) pages, from the PLAYOFFS_ADMIN_EMAILS environment variable.
+     */
     public PlayoffAuthService(PlayoffUserRepository users, PlayoffSessionRepository sessions,
-                              PasswordEncoder passwordEncoder) {
+                              PasswordEncoder passwordEncoder,
+                              @Value("${PLAYOFFS_ADMIN_EMAILS:}") String adminEmails) {
         this.users = users;
         this.sessions = sessions;
         this.passwordEncoder = passwordEncoder;
+        this.adminEmails = Arrays.stream(adminEmails.split(","))
+            .map(PlayoffAuthService::normalizeEmail)
+            .filter(s -> !s.isEmpty())
+            .collect(Collectors.toUnmodifiableSet());
+    }
+
+    public boolean isAdmin(PlayoffUser u) {
+        return u != null && adminEmails.contains(u.getEmail());
+    }
+
+    /** The signed-in player for this cookie, or 401. */
+    public PlayoffUser requirePlayer(String token) {
+        return findPlayerByToken(token)
+            .orElseThrow(() -> new PlayoffException(HttpStatus.UNAUTHORIZED, "Please sign in."));
+    }
+
+    /** The signed-in player if they're a commissioner, otherwise 401 / 403. */
+    public PlayoffUser requireAdmin(String token) {
+        PlayoffUser u = requirePlayer(token);
+        if (!isAdmin(u)) throw new PlayoffException(HttpStatus.FORBIDDEN, "Commissioner access only.");
+        return u;
     }
 
     public PlayoffUser register(String email, String displayName, String password) {
@@ -44,17 +75,17 @@ public class PlayoffAuthService {
         String cleanName = displayName == null ? "" : displayName.trim();
 
         if (cleanEmail.isEmpty() || !cleanEmail.contains("@"))
-            throw new PlayoffAuthException(HttpStatus.BAD_REQUEST, "Enter a valid email address.");
+            throw new PlayoffException(HttpStatus.BAD_REQUEST, "Enter a valid email address.");
         if (cleanName.length() < 2 || cleanName.length() > MAX_DISPLAY_NAME)
-            throw new PlayoffAuthException(HttpStatus.BAD_REQUEST,
+            throw new PlayoffException(HttpStatus.BAD_REQUEST,
                 "Display name must be 2 to " + MAX_DISPLAY_NAME + " characters.");
         if (password == null || password.length() < MIN_PASSWORD)
-            throw new PlayoffAuthException(HttpStatus.BAD_REQUEST,
+            throw new PlayoffException(HttpStatus.BAD_REQUEST,
                 "Password must be at least " + MIN_PASSWORD + " characters.");
         if (users.findByEmail(cleanEmail).isPresent())
-            throw new PlayoffAuthException(HttpStatus.CONFLICT, "An account with that email already exists.");
+            throw new PlayoffException(HttpStatus.CONFLICT, "An account with that email already exists.");
         if (users.existsByDisplayNameIgnoreCase(cleanName))
-            throw new PlayoffAuthException(HttpStatus.CONFLICT, "That display name is taken.");
+            throw new PlayoffException(HttpStatus.CONFLICT, "That display name is taken.");
 
         PlayoffUser u = new PlayoffUser();
         u.setEmail(cleanEmail);
@@ -68,7 +99,7 @@ public class PlayoffAuthService {
     public PlayoffUser login(String email, String password) {
         return users.findByEmail(normalizeEmail(email))
             .filter(u -> password != null && passwordEncoder.matches(password, u.getPasswordHash()))
-            .orElseThrow(() -> new PlayoffAuthException(HttpStatus.UNAUTHORIZED, "Invalid email or password."));
+            .orElseThrow(() -> new PlayoffException(HttpStatus.UNAUTHORIZED, "Invalid email or password."));
     }
 
     public String createSession(Long playerId) {
