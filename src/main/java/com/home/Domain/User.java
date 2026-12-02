@@ -6,6 +6,7 @@ import java.util.List;
 //import org.springframework.security.core.GrantedAuthority;
 //import org.springframework.security.core.userdetails.UserDetails;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import jakarta.persistence.Column;
@@ -27,13 +28,13 @@ import jakarta.persistence.Table;
 	public String toString() {
 		return "User [userId=" + userId + ", firstName=" + firstName + ", lastName=" + lastName + ", username="
 				+ username + ", name=" + name + ", email=" + email + ", city=" + city + ", state=" + state
-				+ ", password=" + password + ", interest=" + interest + ", active=" + active + ", roles=" + roles
-				+ ", tokens=" + tokens + "]";
+				+ ", interest=" + interest + ", active=" + active + ", roles=" + roles + "]";
 	}
 
 	@Id
 	@GeneratedValue(strategy = GenerationType.AUTO)
-	@JsonProperty
+	// Sent in responses, ignored in request bodies so a client can't target an existing row.
+	@JsonProperty(access = JsonProperty.Access.READ_ONLY)
 	@Column(name = "userid")
 	Long userId;
 
@@ -60,7 +61,8 @@ import jakarta.persistence.Table;
 	@JsonProperty
 	String state;
 
-	@JsonProperty
+	/** BCrypt hash. Accepted in request bodies (sign-up), never written to a response. */
+	@JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
 	String password;
 
 	@JsonProperty
@@ -73,6 +75,7 @@ import jakarta.persistence.Table;
 	@Enumerated(value = EnumType.STRING)
 	Role roles;
 
+	@JsonIgnore
 	@OneToMany(mappedBy = "user")
 	private List<Token> tokens;
 
@@ -219,10 +222,5 @@ import jakarta.persistence.Table;
 //		// TODO Auto-generated method stub
 //		return false;
 //	}
-
-	public Long getUserId1() {
-		// TODO Auto-generated method stub
-		return null;
-	}
 
 }

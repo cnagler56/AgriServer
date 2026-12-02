@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.home.Domain.Post;
+import com.home.Domain.Role;
 import com.home.Domain.User;
 import com.home.Service.PostService;
 import com.home.Service.SessionService;
@@ -53,8 +54,11 @@ public class IndexController {
         this.sessionService = sessionService;
     }
 
+    /** Every account on file. ADMIN only: 401 without a session, 403 for non-admins. */
     @GetMapping("/user")
-    public Iterable<User> users() {
+    public Iterable<User> users(
+            @CookieValue(name = SessionService.COOKIE_NAME, required = false) String token) {
+        requireAdmin(token);
         return this.userService.getList();
     }
 
@@ -106,6 +110,14 @@ public class IndexController {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
+
+    private void requireAdmin(String token) {
+        User user = sessionService.findUserByToken(token)
+            .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Sign in required"));
+        if (user.getRoles() != Role.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin access required");
+        }
+    }
 
     /**
      * Wrap a sign-in / sign-up response with a fresh session cookie.
