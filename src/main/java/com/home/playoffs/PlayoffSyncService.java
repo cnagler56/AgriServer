@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.home.playoffs.EspnClient.CfpGame;
 import com.home.playoffs.EspnClient.Game;
 import com.home.playoffs.EspnClient.Scoreboard;
 import com.home.playoffs.EspnClient.Side;
@@ -117,7 +118,18 @@ public class PlayoffSyncService {
             recordSync("ESPN sync failed: " + e.getMessage());
             throw e;
         }
-        return market.locked(() -> apply(standings, postseason));
+        // College is fetched separately so a problem there never blocks the NFL sync.
+        List<CfpGame> cfp;
+        String cfpProblem = null;
+        try {
+            cfp = espn.cfpGames(season);
+        } catch (Exception e) {
+            cfp = List.of();
+            cfpProblem = e.getMessage();
+        }
+        final List<CfpGame> cfpGames = cfp;
+        final String cfpError = cfpProblem;
+        return market.locked(() -> apply(standings, postseason, cfpGames, cfpError));
     }
 
     private void recordSync(String message) {
@@ -130,7 +142,8 @@ public class PlayoffSyncService {
         });
     }
 
-    private String apply(List<StandingRow> standings, Map<Integer, List<Game>> postseason) {
+    private String apply(List<StandingRow> standings, Map<Integer, List<Game>> postseason,
+                         List<CfpGame> cfpGames, String cfpError) {
         PlayoffSettings s = settings.get();
         LocalDateTime now = LocalDateTime.now();
         Map<Long, NflTeam> byId = new HashMap<>();
@@ -144,6 +157,7 @@ public class PlayoffSyncService {
                 t.setId(row.teamId());
                 added++;
             }
+            t.setLeague(League.NFL);
             t.setAbbreviation(row.abbreviation());
             t.setDisplayName(row.displayName());
             t.setShortName(row.shortName());
@@ -174,7 +188,7 @@ public class PlayoffSyncService {
                 }
                 Set<Long> byes = new HashSet<>();
                 for (NflTeam t : byId.values()) {
-                    if (Integer.valueOf(1).equals(t.getPlayoffSeed()) && !field.contains(t.getId())) byes.add(t.getId());
+                    if (League.isNfl(t) && Integer.valueOf(1).equals(t.getPlayoffSeed()) && !field.contains(t.getId())) byes.add(t.getId());
                 }
                 field.addAll(byes);
                 if (field.size() == PlayoffResultsService.PLAYOFF_FIELD_SIZE) {
@@ -209,6 +223,10 @@ public class PlayoffSyncService {
         }
         if (resultsApplied > 0) msg.append("; ").append(resultsApplied).append(" playoff results applied");
 
+        // 4. College Football Playoff.
+        if (cfpError != null) msg.append("; CFP sync failed: ").append(cfpError);
+        else applyCfp(cfpGames, byId, s, now, msg);
+
         int paid = results.settleAllFinal(s);
         if (paid > 0) msg.append("; ").append(paid).append(" teams paid out");
 
@@ -217,6 +235,71 @@ public class PlayoffSyncService {
         settings.save(s);
         log.info("[PLAYOFFS] {}", msg);
         return msg.toString();
+    }
+
+    /**
+     * College Football Playoff: once all four First Round games have real teams
+     * and the four Quarterfinal byes are filled in, add any of the 12 teams not
+     * already there (the commissioner may have added some by hand), with seeds
+     * from ESPN. Then apply finished CFP games the same way as NFL ones.
+     */
+    private void applyCfp(List<CfpGame> games, Map<Long, NflTeam> byId, PlayoffSettings s,
+                          LocalDateTime now, StringBuilder msg) {
+        Map<Long, EspnClient.Side> firstRound = new HashMap<>();
+        Map<Long, EspnClient.Side> quarterfinal = new HashMap<>();
+        int firstRoundGames = 0;
+        for (CfpGame c : games) {
+            Game g = c.game();
+            if (c.round() == 1 && g.bothTeamsKnown()) {
+                firstRoundGames++;
+                firstRound.put(g.away().teamId(), g.away());
+                firstRound.put(g.home().teamId(), g.home());
+            } else if (c.round() == 2) {
+                for (EspnClient.Side side : List.of(g.away(), g.home())) {
+                    if (side.teamId() != null) quarterfinal.put(side.teamId(), side);
+                }
+            }
+        }
+        Map<Long, EspnClient.Side> field = new HashMap<>(firstRound);
+        for (Map.Entry<Long, EspnClient.Side> e : quarterfinal.entrySet()) field.putIfAbsent(e.getKey(), e.getValue());
+
+        // Keep records current for teams already in the field (hand-added ones start without one).
+        for (EspnClient.Side side : field.values()) {
+            NflTeam t = byId.get(League.cfbTeamId(side.teamId()));
+            int[] wl = PlayoffResultsService.parseRecord(side.record() == null ? "" : side.record());
+            int had = (t == null || t.getWins() == null) ? 0 : t.getWins() + t.getLosses();
+            if (t != null && wl[0] + wl[1] > had) {
+                t.setWins(wl[0]);
+                t.setLosses(wl[1]);
+                teams.save(t);
+            }
+        }
+
+        long inField = byId.values().stream().filter(t -> League.CFB.equals(t.getLeague())).count();
+        if (inField < League.CFB_FIELD_SIZE && firstRoundGames == 4 && field.size() == League.CFB_FIELD_SIZE) {
+            int added = 0;
+            for (EspnClient.Side side : field.values()) {
+                long id = League.cfbTeamId(side.teamId());
+                if (byId.containsKey(id)) continue;
+                NflTeam t = PlayoffResultsService.newCfbTeam(id, side.abbreviation(), side.displayName(),
+                    side.shortName(), side.seed(), side.record(), s);
+                byId.put(id, teams.save(t));
+                added++;
+            }
+            if (added > 0) msg.append("; CFP field set (").append(added).append(" teams added)");
+        }
+
+        int applied = 0;
+        for (CfpGame c : games) {
+            EspnClient.Side w = c.game().winner();
+            EspnClient.Side l = c.game().loser();
+            if (w == null || l == null || w.teamId() == null || l.teamId() == null) continue;
+            NflTeam winner = byId.get(League.cfbTeamId(w.teamId()));
+            NflTeam loser = byId.get(League.cfbTeamId(l.teamId()));
+            if (winner == null || loser == null) continue;
+            if (applyGame(c.round(), winner, loser, now)) applied++;
+        }
+        if (applied > 0) msg.append("; ").append(applied).append(" CFP results applied");
     }
 
     /** Mark one finished game. Returns true if it changed anything. Settled teams are left alone. */

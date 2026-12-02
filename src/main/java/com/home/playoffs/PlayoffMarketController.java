@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.home.playoffs.PlayoffViews.LeaderRow;
@@ -104,9 +105,10 @@ public class PlayoffMarketController {
     }
 
     @GetMapping("/scores")
-    public PlayoffScoresService.ScoresView scores(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+    public PlayoffScoresService.ScoresView scores(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                                  @RequestParam(defaultValue = "NFL") String league) {
         auth.requirePlayer(token);
-        return scores.current();
+        return scores.current(league);
     }
 
     @GetMapping("/rules")

@@ -23,6 +23,10 @@ public class NflTeam {
     @Id
     private Long id;
 
+    /** "NFL" or "CFB" (see {@link League}). Null on rows from before college was added, which are NFL. */
+    @Column(length = 3)
+    private String league;
+
     @Column(nullable = false, length = 5)
     private String abbreviation;
 
@@ -74,6 +78,9 @@ public class NflTeam {
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
+
+    public String getLeague() { return league == null ? League.NFL : league; }
+    public void setLeague(String league) { this.league = league; }
 
     public String getAbbreviation() { return abbreviation; }
     public void setAbbreviation(String abbreviation) { this.abbreviation = abbreviation; }

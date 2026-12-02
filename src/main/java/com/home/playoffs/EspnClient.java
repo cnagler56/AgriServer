@@ -31,6 +31,10 @@ public class EspnClient {
     private static final String STANDINGS = "https://site.api.espn.com/apis/v2/sports/football/nfl/standings";
     /** ESPN's core API: the betting futures shown on espn.com/nfl/futures. */
     private static final String CORE = "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl";
+    private static final String CFB_SITE = "https://site.api.espn.com/apis/site/v2/sports/football/college-football";
+    private static final String CFB_CORE = "https://sports.core.api.espn.com/v2/sports/football/leagues/college-football";
+    /** ESPN's group id for FBS (the top division, which plays in the CFP). */
+    private static final int FBS = 80;
     private static final Pattern TEAM_REF = Pattern.compile("/teams/(\\d+)");
 
     private final RestTemplate http;
@@ -47,11 +51,17 @@ public class EspnClient {
     public record StandingRow(long teamId, String abbreviation, String displayName, String shortName,
                               String conference, int wins, int losses, int ties, Integer seed) {}
 
-    /** teamId is null for a slot ESPN hasn't filled yet ("TBD"). */
-    public record Side(Long teamId, String abbreviation, String shortName, String score, boolean winner) {}
+    /**
+     * teamId is null for a slot ESPN hasn't filled yet ("TBD"). seed is ESPN's
+     * ranking shown next to the team (the CFP seed in playoff games), or null.
+     */
+    public record Side(Long teamId, String abbreviation, String shortName, String displayName,
+                       String score, boolean winner, Integer seed, String record) {}
 
     /** state is "pre", "in" or "post". detail is ESPN's short status, e.g. "Final" or "Q3 5:21". */
-    public record Game(String id, String date, String state, String detail, boolean completed, Side away, Side home) {
+    /** headline is ESPN's note on the game, e.g. "College Football Playoff Quarterfinal at the Rose Bowl". */
+    public record Game(String id, String date, String state, String detail, boolean completed, Side away, Side home,
+                       String headline) {
 
         boolean bothTeamsKnown() { return away.teamId() != null && home.teamId() != null; }
 
@@ -70,6 +80,12 @@ public class EspnClient {
     }
 
     public record Scoreboard(int seasonYear, int seasonType, int week, List<Game> games) {}
+
+    /** A College Football Playoff game. round uses the NFL week numbers: 1 First Round, 2 Quarterfinal, 3 Semifinal, 5 Championship. */
+    public record CfpGame(int round, Game game) {}
+
+    /** An FBS team, for the commissioner's "add a CFP team" picker. */
+    public record TeamInfo(long espnId, String abbreviation, String displayName, String shortName) {}
 
     /**
      * One futures market, e.g. "NFL - Super Bowl Winner" (type "winLeague"), the
@@ -117,9 +133,57 @@ public class EspnClient {
         return scoreboard(SITE + "/scoreboard");
     }
 
+    /** Whatever week ESPN considers current for a league ("NFL" or "CFB"). College shows FBS games. */
+    public Scoreboard currentScoreboard(String league) {
+        return League.CFB.equals(league) ? scoreboard(CFB_SITE + "/scoreboard?groups=" + FBS) : currentScoreboard();
+    }
+
+    /**
+     * The season's College Football Playoff games (First Round through the
+     * Championship), picked out of the bowl season by ESPN's game notes.
+     * Before the bracket is set these come back with TBD teams or not at all.
+     */
+    public List<CfpGame> cfpGames(int season) {
+        Scoreboard sb = scoreboard(CFB_SITE + "/scoreboard?seasontype=3&groups=" + FBS + "&limit=200&dates=" + season);
+        if (sb.seasonYear() != 0 && sb.seasonYear() != season) return List.of();
+        List<CfpGame> out = new ArrayList<>();
+        for (Game g : sb.games()) {
+            String h = g.headline() == null ? "" : g.headline().toLowerCase();
+            if (!h.contains("college football playoff")) continue;
+            int round = h.contains("first round") ? 1
+                : h.contains("quarterfinal") ? 2
+                : h.contains("semifinal") ? 3
+                : h.contains("national championship") ? 5 : 0;
+            if (round > 0) out.add(new CfpGame(round, g));
+        }
+        return out;
+    }
+
+    /** Every college team ESPN lists (about 760, all divisions), so any CFP team can be found. */
+    public List<TeamInfo> fbsTeams() {
+        // ESPN ignores the FBS filter here and caps the list at the limit, so ask for all of them.
+        JsonNode root = get(CFB_SITE + "/teams?limit=1000");
+        List<TeamInfo> out = new ArrayList<>();
+        for (JsonNode t : root.path("sports").path(0).path("leagues").path(0).path("teams")) {
+            JsonNode team = t.path("team");
+            out.add(new TeamInfo(team.path("id").asLong(), team.path("abbreviation").asText(),
+                team.path("displayName").asText(), team.path("shortDisplayName").asText()));
+        }
+        return out;
+    }
+
+    /** Every futures market ESPN lists for the league and season, using the first sportsbook in each. */
+    public List<FuturesMarket> futures(String league, int season) {
+        return futuresFrom((League.CFB.equals(league) ? CFB_CORE : CORE) + "/seasons/" + season + "/futures?limit=100");
+    }
+
     /** Every NFL futures market ESPN lists for the season, using the first sportsbook in each. */
     public List<FuturesMarket> futures(int season) {
-        JsonNode root = get(CORE + "/seasons/" + season + "/futures?limit=100");
+        return futuresFrom(CORE + "/seasons/" + season + "/futures?limit=100");
+    }
+
+    private List<FuturesMarket> futuresFrom(String url) {
+        JsonNode root = get(url);
         List<FuturesMarket> markets = new ArrayList<>();
         for (JsonNode item : root.path("items")) {
             JsonNode book = item.path("futures").path(0);
@@ -157,14 +221,19 @@ public class EspnClient {
             for (JsonNode c : comp.path("competitors")) {
                 JsonNode team = c.path("team");
                 long id = team.path("id").asLong(-1);
+                int rank = c.path("curatedRank").path("current").asInt(99);
                 Side side = new Side(id > 0 ? id : null, team.path("abbreviation").asText(),
                     team.path("shortDisplayName").asText(team.path("abbreviation").asText()),
-                    c.path("score").asText(""), c.path("winner").asBoolean(false));
+                    team.path("displayName").asText(""),
+                    c.path("score").asText(""), c.path("winner").asBoolean(false),
+                    rank > 0 && rank < 99 ? rank : null,
+                    c.path("records").path(0).path("summary").asText(""));
                 if ("home".equals(c.path("homeAway").asText())) home = side; else away = side;
             }
             if (home == null || away == null) continue;
             games.add(new Game(ev.path("id").asText(), ev.path("date").asText(), type.path("state").asText(),
-                type.path("shortDetail").asText(), type.path("completed").asBoolean(false), away, home));
+                type.path("shortDetail").asText(), type.path("completed").asBoolean(false), away, home,
+                comp.path("notes").path(0).path("headline").asText("")));
         }
         return new Scoreboard(root.path("season").path("year").asInt(0), root.path("season").path("type").asInt(0),
             root.path("week").path("number").asInt(0), games);

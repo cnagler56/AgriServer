@@ -32,7 +32,8 @@ public class PlayoffResultsService {
     boolean settleIfFinal(NflTeam team, PlayoffSettings s) {
         if (team.isSettled()) return false;
         boolean fieldSet = Boolean.TRUE.equals(s.getFieldSet());
-        boolean done = team.eliminated() || team.wonSuperBowl() || (fieldSet && !team.madePlayoffs());
+        boolean missedNfl = League.isNfl(team) && fieldSet && !team.madePlayoffs();
+        boolean done = team.eliminated() || team.wonSuperBowl() || missedNfl;
         if (!done) return false;
         market.settleInLock(team, settings.earned(team, s), s);
         return true;
@@ -99,10 +100,11 @@ public class PlayoffResultsService {
      * teams marked as making the playoffs; every other team then pays out 0.
      */
     public void markFieldSet() {
+        // NFL only: college teams are added already in the CFP, so there's no one to pay 0.
         market.locked(() -> {
             PlayoffSettings s = settings.get();
             if (Boolean.TRUE.equals(s.getFieldSet())) return null;
-            List<NflTeam> all = teams.findAll();
+            List<NflTeam> all = teams.findAll().stream().filter(League::isNfl).toList();
             long in = all.stream().filter(NflTeam::madePlayoffs).count();
             if (in != PLAYOFF_FIELD_SIZE) {
                 throw PlayoffException.badRequest("Mark exactly " + PLAYOFF_FIELD_SIZE
@@ -111,6 +113,74 @@ public class PlayoffResultsService {
             s.setFieldSet(true);
             settings.save(s);
             settleAllFinal(s);
+            return null;
+        });
+    }
+
+    // ── College Football Playoff field ───────────────────────────────────
+
+    /**
+     * Add one CFP team by hand (the ESPN sync adds the whole field on its own
+     * once the bracket is out). It starts as having made the playoff; a top-4
+     * seed also gets the First Round points if a bye counts as a win.
+     */
+    public void addCfbTeam(EspnClient.TeamInfo info, int seed, String record) {
+        if (seed < 1 || seed > League.CFB_FIELD_SIZE)
+            throw PlayoffException.badRequest("Seed must be 1 to " + League.CFB_FIELD_SIZE + ".");
+        market.locked(() -> {
+            PlayoffSettings s = settings.get();
+            List<NflTeam> field = teams.findAll().stream().filter(t -> League.CFB.equals(t.getLeague())).toList();
+            if (field.size() >= League.CFB_FIELD_SIZE)
+                throw PlayoffException.badRequest("The CFP field already has " + League.CFB_FIELD_SIZE + " teams.");
+            long id = League.cfbTeamId(info.espnId());
+            if (field.stream().anyMatch(t -> t.getId() == id))
+                throw PlayoffException.badRequest(info.displayName() + " is already in the field.");
+            if (field.stream().anyMatch(t -> Integer.valueOf(seed).equals(t.getPlayoffSeed())))
+                throw PlayoffException.badRequest("Another team already has seed " + seed + ".");
+            teams.save(newCfbTeam(id, info.abbreviation(), info.displayName(), info.shortName(), seed, record, s));
+            return null;
+        });
+    }
+
+    /** Build a CFP team row. Used by the commissioner and the ESPN sync. */
+    static NflTeam newCfbTeam(long id, String abbr, String displayName, String shortName, Integer seed,
+                              String record, PlayoffSettings s) {
+        NflTeam t = new NflTeam();
+        t.setId(id);
+        t.setLeague(League.CFB);
+        t.setAbbreviation(abbr);
+        t.setDisplayName(displayName);
+        t.setShortName(shortName);
+        t.setPlayoffSeed(seed);
+        int[] wl = parseRecord(record);
+        t.setWins(wl[0]);
+        t.setLosses(wl[1]);
+        t.setTies(0);
+        t.setMadePlayoffs(true);
+        if (seed != null && seed <= League.CFB_BYES && Boolean.TRUE.equals(s.getByeCountsAsWin())) t.setWonWildCard(true);
+        t.setUpdatedAt(LocalDateTime.now());
+        return t;
+    }
+
+    /** "11-1" -> {11, 1}; anything else -> {0, 0}. */
+    static int[] parseRecord(String record) {
+        try {
+            String[] p = record.trim().split("-");
+            return new int[] { Integer.parseInt(p[0]), Integer.parseInt(p[1]) };
+        } catch (Exception e) {
+            return new int[] { 0, 0 };
+        }
+    }
+
+    /** Take a CFP team back out, only if nobody has ever ordered or traded it. */
+    public void removeCfbTeam(Long teamId) {
+        market.locked(() -> {
+            NflTeam t = teams.findById(teamId).orElseThrow(() -> PlayoffException.notFound("No such team."));
+            if (!League.CFB.equals(t.getLeague()))
+                throw PlayoffException.badRequest("Only college teams can be removed.");
+            if (market.hasActivity(teamId))
+                throw PlayoffException.badRequest(t.getDisplayName() + " already has orders or trades, so it can't be removed.");
+            teams.delete(t);
             return null;
         });
     }

@@ -72,9 +72,12 @@ public class PlayoffOddsService {
         this.settings = settings;
     }
 
-    /** American odds per ESPN team id for the three markets we use. */
+    /**
+     * American odds per team id for the markets we use: the three NFL markets, and
+     * the college championship (keyed by our college team ids, see {@link League}).
+     */
     record RawOdds(Map<Long, Integer> playoffs, Map<Long, Integer> conference, Map<Long, Integer> superBowl,
-                   String source, Instant fetchedAt) {}
+                   Map<Long, Integer> cfbTitle, String source, Instant fetchedAt) {}
 
     /** Chance of earning each level's payout (0 to 1), and the resulting expected value. */
     public record TeamOdds(double[] chances, long expectedValue) {}
@@ -122,22 +125,82 @@ public class PlayoffOddsService {
                     playoffs = m.odds();
                 }
             }
-            if (superBowl.isEmpty()) {
-                log.warn("[PLAYOFFS] ESPN futures had no Super Bowl odds for season {}", season);
+            // College: the FBS championship market ("NCAA(F) - Championship", type winLeague).
+            Map<Long, Integer> cfbTitle = new HashMap<>();
+            try {
+                for (FuturesMarket m : espn.futures(League.CFB, season)) {
+                    if ("winLeague".equals(m.type())) {
+                        m.odds().forEach((espnId, o) -> cfbTitle.put(League.cfbTeamId(espnId), o));
+                        if (source == null) source = m.provider();
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("[PLAYOFFS] couldn't load college futures odds: {}", e.getMessage());
+            }
+            if (superBowl.isEmpty() && cfbTitle.isEmpty()) {
+                log.warn("[PLAYOFFS] ESPN futures had no Super Bowl or college championship odds for season {}", season);
                 return;
             }
-            cached = new RawOdds(playoffs, conference, superBowl, source, Instant.now());
+            cached = new RawOdds(playoffs, conference, superBowl, cfbTitle, source, Instant.now());
         } catch (Exception e) {
             log.warn("[PLAYOFFS] couldn't load ESPN futures odds: {}", e.getMessage());
         }
     }
 
     /** Expected value and chances for every team, or an empty map if no odds are loaded. */
-    public Map<Long, TeamOdds> compute(List<NflTeam> teams, PlayoffSettings s) {
+    public Map<Long, TeamOdds> compute(List<NflTeam> allTeams, PlayoffSettings s) {
         RawOdds raw = cached;
         if (raw == null) return Map.of();
         long[] pay = { s.getPayoutPlayoffs(), s.getPayoutWildCard(), s.getPayoutDivisional(),
             s.getPayoutConference(), s.getPayoutSuperBowl() };
+        Map<Long, TeamOdds> out = new HashMap<>();
+        List<NflTeam> nfl = allTeams.stream().filter(League::isNfl).toList();
+        List<NflTeam> cfb = allTeams.stream().filter(t -> !League.isNfl(t)).toList();
+        if (!nfl.isEmpty() && !raw.superBowl().isEmpty()) out.putAll(computeNfl(nfl, s, raw, pay));
+        if (!cfb.isEmpty() && !raw.cfbTitle().isEmpty()) out.putAll(computeCfb(cfb, s, raw, pay));
+        return out;
+    }
+
+    /**
+     * College Football Playoff: every team is already in (level 0 is certain).
+     * The title chance (level 4) comes from the championship odds; the First
+     * Round, Quarterfinal and Semifinal chances fall off evenly from the last level
+     * the team has reached down to its title chance, then are adjusted so 8 teams
+     * (4 if a bye doesn't count) win a First Round game or bye, 4 win a
+     * Quarterfinal and 2 a Semifinal.
+     */
+    private Map<Long, TeamOdds> computeCfb(List<NflTeam> teams, PlayoffSettings s, RawOdds raw, long[] pay) {
+        boolean byeCounts = Boolean.TRUE.equals(s.getByeCountsAsWin());
+        Map<Long, Double[]> known = new HashMap<>();
+        for (NflTeam t : teams) {
+            Double[] k = knownLevels(t, false, byeCounts);
+            boolean bye = t.getPlayoffSeed() != null && t.getPlayoffSeed() <= League.CFB_BYES;
+            if (bye && !byeCounts && k[1] == null) k[1] = 0.0;
+            known.put(t.getId(), k);
+        }
+        Map<Long, double[]> p = new HashMap<>();
+        for (NflTeam t : teams) p.put(t.getId(), new double[LEVELS]);
+        Function<Long, double[]> chances = p::get;
+
+        Map<Long, Double> ones = new HashMap<>();
+        for (NflTeam t : teams) ones.put(t.getId(), 1.0);
+        fill(teams, 0, teams.size(), ones, id -> 1.0, known, chances);
+
+        Map<Long, Double> titleRaw = new HashMap<>();
+        for (NflTeam t : teams) titleRaw.put(t.getId(), odds(raw.cfbTitle(), t.getId()));
+        fill(teams, 4, 1, titleRaw, id -> 1.0, known, chances);
+
+        int[] slots = { 0, byeCounts ? 8 : 4, 4, 2 };
+        for (int level = 1; level <= 3; level++) {
+            Map<Long, Double> rawP = new HashMap<>();
+            for (NflTeam t : teams) rawP.put(t.getId(), between(chances.apply(t.getId()), known.get(t.getId()), level, 4));
+            final int lv = level;
+            fill(teams, level, slots[level], rawP, id -> chances.apply(id)[lv - 1], known, chances);
+        }
+        return finish(teams, p, pay);
+    }
+
+    private Map<Long, TeamOdds> computeNfl(List<NflTeam> teams, PlayoffSettings s, RawOdds raw, long[] pay) {
         boolean fieldSet = Boolean.TRUE.equals(s.getFieldSet());
         boolean byeCounts = Boolean.TRUE.equals(s.getByeCountsAsWin());
 
@@ -180,13 +243,18 @@ public class PlayoffOddsService {
         for (List<NflTeam> conf : byConf.values()) {
             for (int level = 1; level <= 2; level++) {
                 Map<Long, Double> rawP = new HashMap<>();
-                for (NflTeam t : conf) rawP.put(t.getId(), between(chances.apply(t.getId()), known.get(t.getId()), level));
+                for (NflTeam t : conf) rawP.put(t.getId(), between(chances.apply(t.getId()), known.get(t.getId()), level, 3));
                 int slots = level == 1 ? (byeCounts ? 4 : 3) : 2;
                 final int lv = level;
                 fill(conf, level, slots, rawP, id -> chances.apply(id)[lv - 1], known, chances);
             }
         }
 
+        return finish(teams, p, pay);
+    }
+
+    /** Put the ladder in order and turn chances into expected values. */
+    private static Map<Long, TeamOdds> finish(List<NflTeam> teams, Map<Long, double[]> p, long[] pay) {
         Map<Long, TeamOdds> out = new HashMap<>();
         for (NflTeam t : teams) {
             double[] c = p.get(t.getId());
@@ -272,17 +340,18 @@ public class PlayoffOddsService {
     }
 
     /**
-     * Geometric estimate for level 1 or 2 between the nearest level below that has
-     * a value (a reached level counts as 1) and the conference-win chance (level 3).
+     * Geometric estimate for a middle level between the nearest level below that
+     * has a value (a reached level counts as 1) and level {@code hi}, whose chance
+     * comes from the odds (the conference win for the NFL, the title for college).
      */
-    private static double between(double[] c, Double[] known, int level) {
+    private static double between(double[] c, Double[] known, int level, int hi) {
         if (known[level] != null) return known[level];
         int lo = level - 1;
         while (lo > 0 && known[lo] == null && c[lo] == 0) lo--;
         double pLo = known[lo] != null ? known[lo] : c[lo];
-        double pHi = c[3];
+        double pHi = c[hi];
         if (pLo <= 0 || pHi <= 0) return 0;
-        double frac = (double) (level - lo) / (3 - lo);
+        double frac = (double) (level - lo) / (hi - lo);
         return Math.pow(pLo, 1 - frac) * Math.pow(pHi, frac);
     }
 

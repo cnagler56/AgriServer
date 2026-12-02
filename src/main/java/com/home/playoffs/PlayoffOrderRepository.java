@@ -10,6 +10,8 @@ public interface PlayoffOrderRepository extends JpaRepository<PlayoffOrder, Long
 
     List<PlayoffOrder> findByStatus(PlayoffOrder.Status status);
 
+    boolean existsByTeamId(Long teamId);
+
     List<PlayoffOrder> findByTeamIdAndStatus(Long teamId, PlayoffOrder.Status status);
 
     List<PlayoffOrder> findByPlayerIdAndStatus(Long playerId, PlayoffOrder.Status status);

@@ -1,8 +1,10 @@
 package com.home.playoffs;
 
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,10 +28,12 @@ public class PlayoffAdminController {
     private final PlayoffSettingsService settings;
     private final PlayoffResultsService results;
     private final PlayoffSyncService sync;
+    private final EspnClient espn;
 
     public PlayoffAdminController(PlayoffAuthService auth, PlayoffMarketService market,
                                   PlayoffSettingsService settings, PlayoffResultsService results,
-                                  PlayoffSyncService sync) {
+                                  PlayoffSyncService sync, EspnClient espn) {
+        this.espn = espn;
         this.auth = auth;
         this.market = market;
         this.settings = settings;
@@ -87,6 +91,49 @@ public class PlayoffAdminController {
             return null;
         });
         if (Boolean.TRUE.equals(u.fieldSet())) results.markFieldSet();
+        return new AdminView(market.rules(settings.get()), market.teamRows());
+    }
+
+    public record CfbTeamRequest(Long espnId, Integer seed) {}
+
+    /** FBS teams to pick from when adding a CFP team by hand. */
+    @GetMapping("/cfb/fbs-teams")
+    public List<EspnClient.TeamInfo> fbsTeams(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requireAdmin(token);
+        try {
+            return espn.fbsTeams().stream()
+                .sorted(java.util.Comparator.comparing(EspnClient.TeamInfo::displayName))
+                .toList();
+        } catch (Exception e) {
+            throw PlayoffException.badRequest("Couldn't load the college team list from ESPN right now.");
+        }
+    }
+
+    /** Add one CFP team by hand, with its seed. The ESPN sync adds the whole field on its own once the bracket is out. */
+    @PostMapping("/cfb/teams")
+    public AdminView addCfbTeam(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                @RequestBody CfbTeamRequest req) {
+        auth.requireAdmin(token);
+        if (req.espnId() == null || req.seed() == null) throw PlayoffException.badRequest("Choose a team and a seed.");
+        EspnClient.TeamInfo info;
+        try {
+            info = espn.fbsTeams().stream().filter(t -> t.espnId() == req.espnId()).findFirst()
+                .orElseThrow(() -> PlayoffException.notFound("No such FBS team."));
+        } catch (PlayoffException e) {
+            throw e;
+        } catch (Exception e) {
+            throw PlayoffException.badRequest("Couldn't load the college team list from ESPN right now.");
+        }
+        results.addCfbTeam(info, req.seed(), "");
+        return new AdminView(market.rules(settings.get()), market.teamRows());
+    }
+
+    /** Take a CFP team back out (only if it has no orders or trades). */
+    @DeleteMapping("/cfb/teams/{teamId}")
+    public AdminView removeCfbTeam(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                   @PathVariable Long teamId) {
+        auth.requireAdmin(token);
+        results.removeCfbTeam(teamId);
         return new AdminView(market.rules(settings.get()), market.teamRows());
     }
 
