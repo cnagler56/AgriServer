@@ -1,0 +1,110 @@
+package com.home.playoffs;
+
+import java.util.Map;
+
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.home.playoffs.PlayoffViews.AdminView;
+
+/**
+ * Commissioner endpoints. Only players whose email is listed in the
+ * PLAYOFFS_ADMIN_EMAILS environment variable can use them.
+ */
+@RestController
+@RequestMapping("/playoffs/admin")
+public class PlayoffAdminController {
+
+    private final PlayoffAuthService auth;
+    private final PlayoffMarketService market;
+    private final PlayoffSettingsService settings;
+    private final PlayoffResultsService results;
+    private final PlayoffSyncService sync;
+
+    public PlayoffAdminController(PlayoffAuthService auth, PlayoffMarketService market,
+                                  PlayoffSettingsService settings, PlayoffResultsService results,
+                                  PlayoffSyncService sync) {
+        this.auth = auth;
+        this.market = market;
+        this.settings = settings;
+        this.results = results;
+        this.sync = sync;
+    }
+
+    /** Any field left null is unchanged. The playoff field can only be switched on, not off. */
+    public record SettingsUpdate(
+        Long startingPoints,
+        Long payoutPlayoffs,
+        Long payoutWildCard,
+        Long payoutDivisional,
+        Long payoutConference,
+        Long payoutSuperBowl,
+        Boolean byeCountsAsWin,
+        Boolean tradingOpen,
+        Integer season,
+        Boolean fieldSet) {}
+
+    @GetMapping
+    public AdminView view(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requireAdmin(token);
+        return new AdminView(market.rules(settings.get()), market.teamRows());
+    }
+
+    @PutMapping("/settings")
+    public AdminView updateSettings(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                    @RequestBody SettingsUpdate u) {
+        auth.requireAdmin(token);
+        checkNonNegative("Starting points", u.startingPoints(), 1);
+        checkNonNegative("Make playoffs payout", u.payoutPlayoffs(), 0);
+        checkNonNegative("Wild Card payout", u.payoutWildCard(), 0);
+        checkNonNegative("Divisional payout", u.payoutDivisional(), 0);
+        checkNonNegative("Conference payout", u.payoutConference(), 0);
+        checkNonNegative("Super Bowl payout", u.payoutSuperBowl(), 0);
+        if (u.season() != null && (u.season() < 2000 || u.season() > 2100))
+            throw PlayoffException.badRequest("Season must be a year like 2026.");
+        if (Boolean.FALSE.equals(u.fieldSet()) && Boolean.TRUE.equals(settings.get().getFieldSet()))
+            throw PlayoffException.badRequest("The playoff field can't be un-set: teams that missed have already been paid out.");
+
+        market.locked(() -> {
+            PlayoffSettings s = settings.get();
+            if (u.startingPoints() != null) s.setStartingPoints(u.startingPoints());
+            if (u.payoutPlayoffs() != null) s.setPayoutPlayoffs(u.payoutPlayoffs());
+            if (u.payoutWildCard() != null) s.setPayoutWildCard(u.payoutWildCard());
+            if (u.payoutDivisional() != null) s.setPayoutDivisional(u.payoutDivisional());
+            if (u.payoutConference() != null) s.setPayoutConference(u.payoutConference());
+            if (u.payoutSuperBowl() != null) s.setPayoutSuperBowl(u.payoutSuperBowl());
+            if (u.byeCountsAsWin() != null) s.setByeCountsAsWin(u.byeCountsAsWin());
+            if (u.tradingOpen() != null) s.setTradingOpen(u.tradingOpen());
+            if (u.season() != null) s.setSeason(u.season());
+            if (settings.maxValue(s) < 1) throw PlayoffException.badRequest("At least one payout must be above 0.");
+            settings.save(s);
+            return null;
+        });
+        if (Boolean.TRUE.equals(u.fieldSet())) results.markFieldSet();
+        return new AdminView(market.rules(settings.get()), market.teamRows());
+    }
+
+    @PostMapping("/sync")
+    public Map<String, String> syncNow(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requireAdmin(token);
+        return Map.of("message", sync.syncNow());
+    }
+
+    @PutMapping("/teams/{teamId}/results")
+    public AdminView setResults(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                @PathVariable Long teamId, @RequestBody PlayoffResultsService.ResultsUpdate r) {
+        auth.requireAdmin(token);
+        results.setResults(teamId, r);
+        return new AdminView(market.rules(settings.get()), market.teamRows());
+    }
+
+    private static void checkNonNegative(String label, Long v, long min) {
+        if (v != null && v < min) throw PlayoffException.badRequest(label + " must be at least " + min + ".");
+    }
+}
