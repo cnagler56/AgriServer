@@ -2,7 +2,9 @@ package com.home.playoffs;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
@@ -19,8 +21,8 @@ public class PlayoffScoresService {
     private static final Duration CACHE_FOR = Duration.ofSeconds(60);
 
     private final EspnClient espn;
-    private ScoresView cached;
-    private Instant cachedAt = Instant.EPOCH;
+    private final Map<String, ScoresView> cached = new HashMap<>();
+    private final Map<String, Instant> cachedAt = new HashMap<>();
 
     public PlayoffScoresService(EspnClient espn) {
         this.espn = espn;
@@ -33,19 +35,31 @@ public class PlayoffScoresService {
 
     public record ScoresView(String label, List<GameView> games) {}
 
-    public synchronized ScoresView current() {
-        if (cached != null && Instant.now().isBefore(cachedAt.plus(CACHE_FOR))) return cached;
+    /** This week's games for "NFL" or "CFB" (college shows FBS games). */
+    public synchronized ScoresView current(String league) {
+        String key = League.CFB.equals(league) ? League.CFB : League.NFL;
+        ScoresView hit = cached.get(key);
+        if (hit != null && Instant.now().isBefore(cachedAt.get(key).plus(CACHE_FOR))) return hit;
         Scoreboard sb;
         try {
-            sb = espn.currentScoreboard();
+            sb = espn.currentScoreboard(key);
         } catch (Exception e) {
-            if (cached != null) return cached;
+            if (hit != null) return hit;
             throw PlayoffException.badRequest("Couldn't load scores from ESPN right now.");
         }
         List<GameView> games = sb.games().stream().map(PlayoffScoresService::view).toList();
-        cached = new ScoresView(label(sb), games);
-        cachedAt = Instant.now();
-        return cached;
+        ScoresView v = new ScoresView(League.CFB.equals(key) ? cfbLabel(sb, sb.games()) : label(sb), games);
+        cached.put(key, v);
+        cachedAt.put(key, Instant.now());
+        return v;
+    }
+
+    private static String cfbLabel(Scoreboard sb, List<Game> games) {
+        if (sb.seasonType() == 3) {
+            return games.stream().anyMatch(g -> g.headline() != null && g.headline().contains("College Football Playoff"))
+                ? "College Football Playoff and bowls" : "Bowl season";
+        }
+        return "College week " + sb.week();
     }
 
     private static GameView view(Game g) {

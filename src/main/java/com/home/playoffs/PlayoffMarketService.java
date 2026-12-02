@@ -101,6 +101,11 @@ public class PlayoffMarketService {
         this.users = users;
     }
 
+    /** Whether anyone has ever ordered, traded or held this team. */
+    boolean hasActivity(Long teamId) {
+        return orders.existsByTeamId(teamId) || trades.existsByTeamId(teamId) || !positions.findByTeamId(teamId).isEmpty();
+    }
+
     /** Run a change to the market while holding the market lock, in one transaction. */
     public <T> T locked(Supplier<T> work) {
         lock.lock();
@@ -485,7 +490,8 @@ public class PlayoffMarketService {
                 o == null ? null : o.expectedValue(),
                 c == null ? null : c[0], c == null ? null : c[1], c == null ? null : c[2],
                 c == null ? null : c[3], c == null ? null : c[4],
-                mineAt(t.getId(), Side.BUY, bid), mineAt(t.getId(), Side.SELL, ask));
+                mineAt(t.getId(), Side.BUY, bid), mineAt(t.getId(), Side.SELL, ask),
+                t.getLeague());
         }
 
         AccountView account(Long playerId) {
@@ -509,7 +515,8 @@ public class PlayoffMarketService {
     }
 
     private static final Comparator<NflTeam> TEAM_ORDER = Comparator
-        .comparing((NflTeam t) -> t.getConference() == null ? "ZZZ" : t.getConference())
+        .comparing((NflTeam t) -> League.isNfl(t) ? 0 : 1)
+        .thenComparing(t -> t.getConference() == null ? "ZZZ" : t.getConference())
         .thenComparing(t -> t.getPlayoffSeed() == null ? 99 : t.getPlayoffSeed())
         .thenComparing(t -> t.getDisplayName() == null ? "" : t.getDisplayName());
 

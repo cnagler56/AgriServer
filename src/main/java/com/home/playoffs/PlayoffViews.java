@@ -75,7 +75,9 @@ public final class PlayoffViews {
         Double chanceSuperBowl,
         /* Shares of the viewer's own orders at the best bid / best offer. */
         long myBestBidQuantity,
-        long myBestAskQuantity) {}
+        long myBestAskQuantity,
+        /* "NFL" or "CFB". */
+        String league) {}
 
     /** Where expected values come from. Both null until odds have been loaded. */
     public record OddsInfo(String source, Instant updatedAt) {}

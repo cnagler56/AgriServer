@@ -76,7 +76,8 @@ public class PlayoffSettingsService {
     public long maxPossible(NflTeam t, PlayoffSettings s) {
         if (t.isSettled()) return t.getSettledValue();
         if (t.eliminated()) return earned(t, s);
-        if (Boolean.TRUE.equals(s.getFieldSet()) && !t.madePlayoffs()) return 0;
+        // NFL teams outside the 14-team field pay 0. College teams only exist once they're in the CFP.
+        if (League.isNfl(t) && Boolean.TRUE.equals(s.getFieldSet()) && !t.madePlayoffs()) return 0;
         return maxValue(s);
     }
 
