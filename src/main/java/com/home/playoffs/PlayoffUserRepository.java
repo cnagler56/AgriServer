@@ -11,4 +11,7 @@ public interface PlayoffUserRepository extends JpaRepository<PlayoffUser, Long> 
     Optional<PlayoffUser> findByEmail(String email);
 
     boolean existsByDisplayNameIgnoreCase(String displayName);
+
+    /** Players whose display name contains the text, for adding friends to a group. */
+    java.util.List<PlayoffUser> findTop20ByDisplayNameContainingIgnoreCaseOrderByDisplayNameAsc(String text);
 }

@@ -127,7 +127,7 @@ public final class PlayoffViews {
         List<OrderView> openOrders,
         List<SettlementView> settlements) {}
 
-    public record LeaderRow(int rank, String displayName, long estimatedValue, long points, boolean you) {}
+    public record LeaderRow(int rank, long playerId, String displayName, long estimatedValue, long points, boolean you) {}
 
     public record Fill(long price, long quantity) {}
 

@@ -631,6 +631,14 @@ public class PlayoffMarketService {
     }
 
     public List<LeaderRow> leaderboard(Long viewerId) {
+        return leaderboard(viewerId, null);
+    }
+
+    /**
+     * Players ranked by estimated value. With {@code only}, just those players,
+     * ranked among themselves (a group leaderboard); null means everyone.
+     */
+    public List<LeaderRow> leaderboard(Long viewerId, java.util.Set<Long> only) {
         PlayoffSettings s = settings.get();
         return readTx.execute(status -> {
             Snapshot snap = new Snapshot(s);
@@ -642,6 +650,7 @@ public class PlayoffMarketService {
             }
             record Entry(PlayoffUser u, long points, long value) {}
             List<Entry> entries = users.findAll().stream()
+                .filter(u -> only == null || only.contains(u.getId()))
                 .map(u -> {
                     long pts = cash.getOrDefault(u.getId(), s.getStartingPoints());
                     return new Entry(u, pts, pts + positionValue.getOrDefault(u.getId(), 0L));
@@ -656,7 +665,7 @@ public class PlayoffMarketService {
                 Entry e = entries.get(i);
                 if (e.value() != prev) rank = i + 1;
                 prev = e.value();
-                rows.add(new LeaderRow(rank, e.u().getDisplayName(), e.value(), e.points(), e.u().getId().equals(viewerId)));
+                rows.add(new LeaderRow(rank, e.u().getId(), e.u().getDisplayName(), e.value(), e.points(), e.u().getId().equals(viewerId)));
             }
             return rows;
         });
