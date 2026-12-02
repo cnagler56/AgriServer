@@ -72,7 +72,10 @@ public final class PlayoffViews {
         Double chanceWildCard,
         Double chanceDivisional,
         Double chanceConference,
-        Double chanceSuperBowl) {}
+        Double chanceSuperBowl,
+        /* Shares of the viewer's own orders at the best bid / best offer. */
+        long myBestBidQuantity,
+        long myBestAskQuantity) {}
 
     /** Where expected values come from. Both null until odds have been loaded. */
     public record OddsInfo(String source, Instant updatedAt) {}

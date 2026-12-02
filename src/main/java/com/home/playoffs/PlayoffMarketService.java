@@ -113,11 +113,15 @@ public class PlayoffMarketService {
 
     // ── Orders ───────────────────────────────────────────────────────────
 
-    public PlaceResult placeOrder(Long playerId, Long teamId, Side side, Long price, Long quantity) {
+    /**
+     * Place one order. With immediateOnly, whatever can't trade right away is
+     * cancelled instead of resting in the book (used to take a price off the board).
+     */
+    public PlaceResult placeOrder(Long playerId, Long teamId, Side side, Long price, Long quantity, boolean immediateOnly) {
         if (teamId == null) throw PlayoffException.badRequest("Choose a team.");
         if (side == null) throw PlayoffException.badRequest("Choose buy or sell.");
         if (price == null || quantity == null) throw PlayoffException.badRequest("Enter a price and a number of shares.");
-        return locked(() -> placeInLock(playerId, teamId, side, price, quantity));
+        return locked(() -> placeInLock(playerId, teamId, side, price, quantity, immediateOnly));
     }
 
     /**
@@ -139,12 +143,13 @@ public class PlayoffMarketService {
             throw PlayoffException.badRequest("Your bid has to be lower than your offer.");
 
         return locked(() -> new QuoteResult(
-            hasBid ? placeInLock(playerId, teamId, Side.BUY, bidPrice, bidQuantity) : null,
-            hasOffer ? placeInLock(playerId, teamId, Side.SELL, offerPrice, offerQuantity) : null));
+            hasBid ? placeInLock(playerId, teamId, Side.BUY, bidPrice, bidQuantity, false) : null,
+            hasOffer ? placeInLock(playerId, teamId, Side.SELL, offerPrice, offerQuantity, false) : null));
     }
 
     /** Validate, check points, save and match one order. Must run inside {@link #locked}. */
-    private PlaceResult placeInLock(Long playerId, Long teamId, Side side, long price, long quantity) {
+    private PlaceResult placeInLock(Long playerId, Long teamId, Side side, long price, long quantity,
+                                    boolean immediateOnly) {
         PlayoffSettings s = settings.get();
         if (!Boolean.TRUE.equals(s.getTradingOpen()))
             throw PlayoffException.badRequest("Trading is closed right now.");
@@ -190,6 +195,11 @@ public class PlayoffMarketService {
 
         Set<Long> counterparties = new LinkedHashSet<>();
         List<Fill> fills = match(order, s, counterparties);
+        if (immediateOnly && order.getRemaining() > 0) {
+            order.setStatus(Status.CANCELLED);
+            order.setUpdatedAt(LocalDateTime.now());
+            order = orders.save(order);
+        }
 
         // Safety net: the checks above should make this impossible. If it ever
         // trips, the whole request rolls back rather than leaving anyone owing points.
@@ -398,6 +408,8 @@ public class PlayoffMarketService {
         final Map<Long, Long> marks = new HashMap<>();
         /** Expected values from the betting odds; empty if none are loaded. */
         final Map<Long, PlayoffOddsService.TeamOdds> odds;
+        /** The player looking, so rows can say which best prices are their own. Null on the commissioner page. */
+        Long viewer;
 
         Snapshot(PlayoffSettings s) {
             this.s = s;
@@ -448,6 +460,14 @@ public class PlayoffMarketService {
             return Math.max(lo, Math.min(hi, m));
         }
 
+        /** Shares of the viewer's own orders at this price. */
+        long mineAt(Long teamId, Side side, Long price) {
+            if (price == null || viewer == null) return 0;
+            return openByTeam.getOrDefault(teamId, List.of()).stream()
+                .filter(o -> o.getSide() == side && o.getPrice() == price && o.getPlayerId().equals(viewer))
+                .mapToLong(PlayoffOrder::getRemaining).sum();
+        }
+
         TeamRow row(NflTeam t, long myPosition) {
             Long bid = best(t.getId(), Side.BUY);
             Long ask = best(t.getId(), Side.SELL);
@@ -464,7 +484,8 @@ public class PlayoffMarketService {
                 myPosition, t.getSettledValue(),
                 o == null ? null : o.expectedValue(),
                 c == null ? null : c[0], c == null ? null : c[1], c == null ? null : c[2],
-                c == null ? null : c[3], c == null ? null : c[4]);
+                c == null ? null : c[3], c == null ? null : c[4],
+                mineAt(t.getId(), Side.BUY, bid), mineAt(t.getId(), Side.SELL, ask));
         }
 
         AccountView account(Long playerId) {
@@ -522,6 +543,7 @@ public class PlayoffMarketService {
         PlayoffSettings s = settings.get();
         return readTx.execute(status -> {
             Snapshot snap = new Snapshot(s);
+            snap.viewer = playerId;
             Map<Long, Long> mine = myPositions(playerId);
             List<TeamRow> rows = snap.teamList.stream()
                 .map(t -> snap.row(t, mine.getOrDefault(t.getId(), 0L)))
@@ -535,6 +557,7 @@ public class PlayoffMarketService {
         PlayoffSettings s = settings.get();
         return readTx.execute(status -> {
             Snapshot snap = new Snapshot(s);
+            snap.viewer = playerId;
             NflTeam t = snap.teamsById.get(teamId);
             if (t == null) throw PlayoffException.notFound("No such team.");
             long myPosition = myPositions(playerId).getOrDefault(teamId, 0L);
@@ -575,6 +598,7 @@ public class PlayoffMarketService {
         PlayoffSettings s = settings.get();
         return readTx.execute(status -> {
             Snapshot snap = new Snapshot(s);
+            snap.viewer = playerId;
             List<PositionView> held = positions.findByPlayerId(playerId).stream()
                 .filter(p -> snap.teamsById.containsKey(p.getTeamId()))
                 .map(p -> {

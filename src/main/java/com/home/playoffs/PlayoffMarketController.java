@@ -40,7 +40,8 @@ public class PlayoffMarketController {
         this.settings = settings;
     }
 
-    public record OrderRequest(Long teamId, PlayoffOrder.Side side, Long price, Long quantity) {}
+    /** immediateOnly: trade what you can right now and cancel the rest, instead of leaving it in the book. */
+    public record OrderRequest(Long teamId, PlayoffOrder.Side side, Long price, Long quantity, Boolean immediateOnly) {}
 
     /** A bid, an offer, or both. Leave a side's fields null to skip it. */
     public record QuoteRequest(Long teamId, Long bidPrice, Long bidQuantity, Long offerPrice, Long offerQuantity) {}
@@ -69,7 +70,8 @@ public class PlayoffMarketController {
     public PlaceResult placeOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                   @RequestBody OrderRequest req) {
         PlayoffUser p = auth.requirePlayer(token);
-        return market.placeOrder(p.getId(), req.teamId(), req.side(), req.price(), req.quantity());
+        return market.placeOrder(p.getId(), req.teamId(), req.side(), req.price(), req.quantity(),
+            Boolean.TRUE.equals(req.immediateOnly()));
     }
 
     @PostMapping("/quotes")
