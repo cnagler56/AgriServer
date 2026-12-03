@@ -195,7 +195,7 @@ public class FootballData {
     }
 
     private String fetch(String url, HttpHeaders headers) {
-        headers.set(HttpHeaders.USER_AGENT, "GridironExchange/1.0");
+        headers.set(HttpHeaders.USER_AGENT, "TeamExchange/1.0");
         return http.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class).getBody();
     }
 
