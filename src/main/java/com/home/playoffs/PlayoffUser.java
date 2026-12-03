@@ -44,6 +44,9 @@ public class PlayoffUser {
 
     private LocalDateTime createdAt;
 
+    /** The group whose leaderboard opens first. Null: everyone. */
+    private Long defaultGroupId;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
 
@@ -58,4 +61,7 @@ public class PlayoffUser {
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+
+    public Long getDefaultGroupId() { return defaultGroupId; }
+    public void setDefaultGroupId(Long defaultGroupId) { this.defaultGroupId = defaultGroupId; }
 }

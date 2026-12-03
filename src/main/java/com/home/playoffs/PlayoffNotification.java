@@ -21,7 +21,7 @@ import jakarta.persistence.Table;
 public class PlayoffNotification {
 
     /** What a notification is about; players choose which of these they get, and how. */
-    public enum Event { TRADE, PAYOUT, RESULT, PRICE, DIRECT, TEST }
+    public enum Event { TRADE, PAYOUT, RESULT, PRICE, DIRECT, GROUP, TEST }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -30,8 +30,10 @@ public class PlayoffNotification {
     @Column(nullable = false)
     private Long playerId;
 
+    // Plain varchar rather than a MySQL enum, so adding an event needs no table
+    // change (PlayoffSchemaFixes converts tables made before this).
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 10)
+    @Column(nullable = false, length = 10, columnDefinition = "varchar(10) not null")
     private Event event;
 
     @Column(nullable = false, length = 120)

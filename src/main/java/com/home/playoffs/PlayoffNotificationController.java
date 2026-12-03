@@ -50,6 +50,7 @@ public class PlayoffNotificationController {
         boolean resultApp, boolean resultPush,
         boolean priceApp, boolean pricePush,
         boolean directApp, boolean directPush,
+        boolean groupApp, boolean groupPush,
         long priceMove,
         /* How many devices this player has push alerts on for. */
         int pushDevices) {}
@@ -61,6 +62,7 @@ public class PlayoffNotificationController {
         Boolean resultApp, Boolean resultPush,
         Boolean priceApp, Boolean pricePush,
         Boolean directApp, Boolean directPush,
+        Boolean groupApp, Boolean groupPush,
         Long priceMove) {}
 
     /** What the browser hands over when it subscribes: its push endpoint and keys. */
@@ -112,7 +114,7 @@ public class PlayoffNotificationController {
         PlayoffNotificationPrefs x = notify.prefs(playerId);
         return new PrefsView(x.isTradeApp(), x.isTradePush(), x.isPayoutApp(), x.isPayoutPush(),
             x.isResultApp(), x.isResultPush(), x.isPriceApp(), x.isPricePush(),
-            x.isDirectApp(), x.isDirectPush(), x.getPriceMove(), subs.findByPlayerId(playerId).size());
+            x.isDirectApp(), x.isDirectPush(), x.isGroupApp(), x.isGroupPush(), x.getPriceMove(), subs.findByPlayerId(playerId).size());
     }
 
     @GetMapping("/prefs")
@@ -137,6 +139,8 @@ public class PlayoffNotificationController {
         if (u.pricePush() != null) x.setPricePush(u.pricePush());
         if (u.directApp() != null) x.setDirectApp(u.directApp());
         if (u.directPush() != null) x.setDirectPush(u.directPush());
+        if (u.groupApp() != null) x.setGroupApp(u.groupApp());
+        if (u.groupPush() != null) x.setGroupPush(u.groupPush());
         if (u.priceMove() != null) x.setPriceMove(u.priceMove());
         prefsRepo.save(x);
         return view(p.getId());
