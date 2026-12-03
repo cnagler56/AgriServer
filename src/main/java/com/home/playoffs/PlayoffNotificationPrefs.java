@@ -24,6 +24,7 @@ public class PlayoffNotificationPrefs {
     private Boolean resultApp, resultPush;
     private Boolean priceApp, pricePush;
     private Boolean directApp, directPush;
+    private Boolean groupApp, groupPush;
     /** Points a team's last trade has to move before a price alert. */
     private Long priceMove;
 
@@ -42,6 +43,8 @@ public class PlayoffNotificationPrefs {
     public boolean isPricePush() { return or(pricePush, false); }
     public boolean isDirectApp() { return or(directApp, true); }
     public boolean isDirectPush() { return or(directPush, true); }
+    public boolean isGroupApp() { return or(groupApp, true); }
+    public boolean isGroupPush() { return or(groupPush, true); }
     public long getPriceMove() { return priceMove == null || priceMove < 1 ? DEFAULT_PRICE_MOVE : priceMove; }
 
     public void setTradeApp(Boolean v) { tradeApp = v; }
@@ -54,6 +57,8 @@ public class PlayoffNotificationPrefs {
     public void setPricePush(Boolean v) { pricePush = v; }
     public void setDirectApp(Boolean v) { directApp = v; }
     public void setDirectPush(Boolean v) { directPush = v; }
+    public void setGroupApp(Boolean v) { groupApp = v; }
+    public void setGroupPush(Boolean v) { groupPush = v; }
     public void setPriceMove(Long v) { priceMove = v; }
 
     boolean app(PlayoffNotification.Event e) {
@@ -63,6 +68,7 @@ public class PlayoffNotificationPrefs {
             case RESULT -> isResultApp();
             case PRICE -> isPriceApp();
             case DIRECT -> isDirectApp();
+            case GROUP -> isGroupApp();
             case TEST -> false;
         };
     }
@@ -74,6 +80,7 @@ public class PlayoffNotificationPrefs {
             case RESULT -> isResultPush();
             case PRICE -> isPricePush();
             case DIRECT -> isDirectPush();
+            case GROUP -> isGroupPush();
             case TEST -> true;
         };
     }

@@ -19,7 +19,8 @@ import com.home.playoffs.PlayoffViews.LeaderRow;
 /**
  * Groups: friends ranked on their own leaderboard. Rules:
  *   - Any player can create a group and becomes its owner (and first member).
- *   - The owner adds players by name, or anyone with the join code joins.
+ *   - The owner invites players by name (they join once they accept), or
+ *     anyone with the join code joins straight away.
  *   - Only members can see a group or its leaderboard.
  *   - Members can leave; the owner can remove members or delete the group
  *     (the owner can't leave their own group, only delete it).
@@ -39,22 +40,35 @@ public class PlayoffGroupService {
     private final PlayoffGroupMemberRepository members;
     private final PlayoffUserRepository users;
     private final PlayoffMarketService market;
+    private final PlayoffGroupInviteRepository invites;
+    private final PlayoffNotifyService notify;
     private final SecureRandom random = new SecureRandom();
 
     public PlayoffGroupService(PlayoffGroupRepository groups, PlayoffGroupMemberRepository members,
-                               PlayoffUserRepository users, PlayoffMarketService market) {
+                               PlayoffUserRepository users, PlayoffMarketService market,
+                               PlayoffGroupInviteRepository invites, PlayoffNotifyService notify) {
+        this.invites = invites;
+        this.notify = notify;
         this.groups = groups;
         this.members = members;
         this.users = users;
         this.market = market;
     }
 
-    /** A group as its members see it. joinCode is shown to every member so anyone can invite. */
-    public record GroupSummary(long id, String name, String joinCode, boolean owner, String ownerName, long memberCount) {}
+    /** A group as its members see it. joinCode is shown to every member so anyone can invite. defaultBoard: it's the viewer's default leaderboard. */
+    public record GroupSummary(long id, String name, String joinCode, boolean owner, String ownerName, long memberCount,
+                               boolean defaultBoard) {}
+
+    /** An invitation waiting for the player's answer. */
+    public record InviteView(long id, long groupId, String groupName, String invitedByName, long memberCount, java.time.Instant createdAt) {}
+
+    /** What accepting gives back: the group, so the page can offer to make it the default. */
+    public record AcceptResult(GroupSummary group) {}
 
     public record Member(long playerId, String displayName, boolean owner, boolean you) {}
 
-    public record GroupDetail(GroupSummary group, List<Member> members, List<LeaderRow> leaderboard) {}
+    /** invited: players the owner invited who haven't answered yet. */
+    public record GroupDetail(GroupSummary group, List<Member> members, List<PlayerResult> invited, List<LeaderRow> leaderboard) {}
 
     public record PlayerResult(long playerId, String displayName) {}
 
@@ -93,10 +107,18 @@ public class PlayoffGroupService {
             .map(id -> new Member(id, names.getOrDefault(id, "?"), id.equals(g.getOwnerId()), id.equals(playerId)))
             .sorted(Comparator.comparing(Member::displayName, String.CASE_INSENSITIVE_ORDER))
             .toList();
-        return new GroupDetail(summary(g, playerId), list, market.leaderboard(playerId, ids));
+        List<PlayoffGroupInvite> open = invites.findByGroupIdAndStatus(groupId, PlayoffGroupInvite.Status.PENDING);
+        Map<Long, String> invitedNames = new HashMap<>();
+        users.findAllById(open.stream().map(PlayoffGroupInvite::getPlayerId).toList())
+            .forEach(u -> invitedNames.put(u.getId(), u.getDisplayName()));
+        List<PlayerResult> invited = open.stream()
+            .map(i -> new PlayerResult(i.getPlayerId(), invitedNames.getOrDefault(i.getPlayerId(), "?")))
+            .sorted(Comparator.comparing(PlayerResult::displayName, String.CASE_INSENSITIVE_ORDER))
+            .toList();
+        return new GroupDetail(summary(g, playerId), list, invited, market.leaderboard(playerId, ids));
     }
 
-    /** The owner adds a player. */
+    /** The owner invites a player. They join once they accept. */
     @Transactional
     public GroupDetail add(Long playerId, Long groupId, Long newMemberId) {
         PlayoffGroup g = ownedGroup(playerId, groupId);
@@ -105,8 +127,90 @@ public class PlayoffGroupService {
             .orElseThrow(() -> PlayoffException.notFound("No such player."));
         if (members.findByGroupIdAndPlayerId(g.getId(), u.getId()).isPresent())
             throw PlayoffException.badRequest(u.getDisplayName() + " is already in this group.");
-        addMember(g.getId(), u.getId());
+        if (invites.findFirstByGroupIdAndPlayerIdAndStatus(g.getId(), u.getId(), PlayoffGroupInvite.Status.PENDING).isPresent())
+            throw PlayoffException.badRequest(u.getDisplayName() + " has already been invited.");
+        if (members.countByGroupId(g.getId()) >= MAX_MEMBERS)
+            throw PlayoffException.badRequest("A group can have up to " + MAX_MEMBERS + " players.");
+        PlayoffGroupInvite i = new PlayoffGroupInvite();
+        i.setGroupId(g.getId());
+        i.setPlayerId(u.getId());
+        i.setInvitedBy(playerId);
+        i.setStatus(PlayoffGroupInvite.Status.PENDING);
+        i.setCreatedAt(LocalDateTime.now());
+        invites.save(i);
+        String owner = users.findById(playerId).map(PlayoffUser::getDisplayName).orElse("A player");
+        notify.notify(u.getId(), PlayoffNotification.Event.GROUP, owner + " invited you to " + g.getName(),
+            "Join the group to see its leaderboard and trade directly with its players. Accept or decline on Team Exchange.",
+            "/teamexchange/leaderboard");
         return detail(playerId, groupId);
+    }
+
+    /** The owner takes back an invitation that hasn't been answered. */
+    @Transactional
+    public GroupDetail cancelInvite(Long playerId, Long groupId, Long invitedId) {
+        ownedGroup(playerId, groupId);
+        PlayoffGroupInvite i = invites.findFirstByGroupIdAndPlayerIdAndStatus(groupId, invitedId, PlayoffGroupInvite.Status.PENDING)
+            .orElseThrow(() -> PlayoffException.notFound("That player has no open invitation."));
+        i.setStatus(PlayoffGroupInvite.Status.CANCELLED);
+        i.setRespondedAt(LocalDateTime.now());
+        invites.save(i);
+        return detail(playerId, groupId);
+    }
+
+    /** Invitations waiting for this player's answer, oldest first. */
+    public List<InviteView> myInvites(Long playerId) {
+        List<PlayoffGroupInvite> open = invites.findByPlayerIdAndStatusOrderByIdAsc(playerId, PlayoffGroupInvite.Status.PENDING);
+        if (open.isEmpty()) return List.of();
+        Map<Long, PlayoffGroup> byId = new HashMap<>();
+        groups.findAllById(open.stream().map(PlayoffGroupInvite::getGroupId).toList()).forEach(x -> byId.put(x.getId(), x));
+        Map<Long, String> names = new HashMap<>();
+        users.findAllById(open.stream().map(PlayoffGroupInvite::getInvitedBy).toList()).forEach(u -> names.put(u.getId(), u.getDisplayName()));
+        return open.stream()
+            .filter(i -> byId.containsKey(i.getGroupId()))
+            .map(i -> new InviteView(i.getId(), i.getGroupId(), byId.get(i.getGroupId()).getName(),
+                names.getOrDefault(i.getInvitedBy(), "?"), members.countByGroupId(i.getGroupId()),
+                i.getCreatedAt() == null ? null : i.getCreatedAt().atZone(java.time.ZoneId.systemDefault()).toInstant()))
+            .toList();
+    }
+
+    @Transactional
+    public AcceptResult acceptInvite(Long playerId, Long inviteId) {
+        PlayoffGroupInvite i = openInvite(playerId, inviteId);
+        PlayoffGroup g = groups.findById(i.getGroupId()).orElseThrow(() -> PlayoffException.notFound("That group no longer exists."));
+        if (members.findByGroupIdAndPlayerId(g.getId(), playerId).isEmpty()) addMember(g.getId(), playerId);
+        i.setStatus(PlayoffGroupInvite.Status.ACCEPTED);
+        i.setRespondedAt(LocalDateTime.now());
+        invites.save(i);
+        String who = users.findById(playerId).map(PlayoffUser::getDisplayName).orElse("A player");
+        notify.notify(i.getInvitedBy(), PlayoffNotification.Event.GROUP, who + " joined " + g.getName(),
+            who + " accepted your invitation.", "/teamexchange/leaderboard");
+        return new AcceptResult(summary(g, playerId));
+    }
+
+    @Transactional
+    public void declineInvite(Long playerId, Long inviteId) {
+        PlayoffGroupInvite i = openInvite(playerId, inviteId);
+        i.setStatus(PlayoffGroupInvite.Status.DECLINED);
+        i.setRespondedAt(LocalDateTime.now());
+        invites.save(i);
+    }
+
+    /** Make a group the player's default leaderboard, or null for everyone. They must be in the group. */
+    @Transactional
+    public List<GroupSummary> setDefault(Long playerId, Long groupId) {
+        if (groupId != null) memberGroup(playerId, groupId);
+        PlayoffUser u = users.findById(playerId).orElseThrow(() -> PlayoffException.notFound("No such player."));
+        u.setDefaultGroupId(groupId);
+        users.save(u);
+        return myGroups(playerId);
+    }
+
+    private PlayoffGroupInvite openInvite(Long playerId, Long inviteId) {
+        PlayoffGroupInvite i = invites.findById(inviteId == null ? -1 : inviteId)
+            .filter(x -> x.getPlayerId().equals(playerId))
+            .orElseThrow(() -> PlayoffException.notFound("No such invitation."));
+        if (i.getStatus() != PlayoffGroupInvite.Status.PENDING) throw PlayoffException.badRequest("You've already answered that invitation.");
+        return i;
     }
 
     /** Join with a code someone shared. */
@@ -140,6 +244,7 @@ public class PlayoffGroupService {
     public void delete(Long playerId, Long groupId) {
         PlayoffGroup g = ownedGroup(playerId, groupId);
         members.deleteAll(members.findByGroupId(g.getId()));
+        invites.deleteAll(invites.findByGroupId(g.getId()));
         groups.delete(g);
     }
 
@@ -181,8 +286,9 @@ public class PlayoffGroupService {
 
     private GroupSummary summary(PlayoffGroup g, Long viewerId) {
         String ownerName = users.findById(g.getOwnerId()).map(PlayoffUser::getDisplayName).orElse("?");
+        Long dflt = users.findById(viewerId).map(PlayoffUser::getDefaultGroupId).orElse(null);
         return new GroupSummary(g.getId(), g.getName(), g.getJoinCode(), viewerId.equals(g.getOwnerId()),
-            ownerName, members.countByGroupId(g.getId()));
+            ownerName, members.countByGroupId(g.getId()), g.getId().equals(dflt));
     }
 
     private String newCode() {

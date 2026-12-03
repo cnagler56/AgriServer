@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -36,6 +37,9 @@ public class PlayoffGroupController {
 
     public record AddRequest(Long playerId) {}
 
+    /** groupId null: the everyone leaderboard. */
+    public record DefaultRequest(Long groupId) {}
+
     @GetMapping("/groups")
     public List<GroupSummary> mine(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
         return groups.myGroups(auth.requirePlayer(token).getId());
@@ -63,6 +67,39 @@ public class PlayoffGroupController {
     public GroupDetail add(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                            @PathVariable Long groupId, @RequestBody AddRequest req) {
         return groups.add(auth.requirePlayer(token).getId(), groupId, req.playerId());
+    }
+
+    /** The owner takes back an invitation that hasn't been answered. */
+    @DeleteMapping("/groups/{groupId}/invites/{playerId}")
+    public GroupDetail cancelInvite(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                    @PathVariable Long groupId, @PathVariable Long playerId) {
+        return groups.cancelInvite(auth.requirePlayer(token).getId(), groupId, playerId);
+    }
+
+    /** Invitations waiting for the signed-in player's answer. */
+    @GetMapping("/groups/invites")
+    public List<PlayoffGroupService.InviteView> invites(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        return groups.myInvites(auth.requirePlayer(token).getId());
+    }
+
+    @PostMapping("/groups/invites/{inviteId}/accept")
+    public PlayoffGroupService.AcceptResult accept(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                                   @PathVariable Long inviteId) {
+        return groups.acceptInvite(auth.requirePlayer(token).getId(), inviteId);
+    }
+
+    @PostMapping("/groups/invites/{inviteId}/decline")
+    public ResponseEntity<Void> decline(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                        @PathVariable Long inviteId) {
+        groups.declineInvite(auth.requirePlayer(token).getId(), inviteId);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Choose which leaderboard opens first. */
+    @PutMapping("/groups/default")
+    public List<GroupSummary> setDefault(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                         @RequestBody DefaultRequest req) {
+        return groups.setDefault(auth.requirePlayer(token).getId(), req.groupId());
     }
 
     /** Remove a member (owner), or yourself (leave the group). */
