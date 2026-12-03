@@ -419,7 +419,8 @@ public class FootballData {
     }
 
     /**
-     * Seeds 1 to 7 per conference, by team id. Once the Wild Card games are
+     * Seeds per conference, by team id: 1 to 7 are the playoff seeds, 8 to 16
+     * rank the teams outside the field. Once the Wild Card games are
      * scheduled the field and its pairings are taken from them (hosts are seeds
      * 2 to 4, the team without a game is seed 1); before that it's a projection
      * from current records. Empty before any games are played.
@@ -445,8 +446,9 @@ public class FootballData {
                     out.put(host, k + 2);
                     for (NflRow g : wc) if (g.home().id() == host) out.put(g.away().id(), 7 - k);
                 }
-                rank(members.stream().filter(r -> !inWc.contains(r.team.id())).toList(), season, false)
-                    .stream().findFirst().ifPresent(r -> out.put(r.team.id(), 1));
+                List<Rec> others = rank(members.stream().filter(r -> !inWc.contains(r.team.id())).toList(), season, false);
+                // The best team without a Wild Card game has the bye; the rest are ranked 8 and down.
+                for (int k = 0; k < others.size(); k++) out.put(others.get(k).team.id(), k == 0 ? 1 : 7 + k);
                 continue;
             }
             Map<String, List<Rec>> byDiv = new HashMap<>();
@@ -460,7 +462,8 @@ public class FootballData {
                 winnerIds.add(winners.get(k).team.id());
             }
             List<Rec> rest = rank(members.stream().filter(r -> !winnerIds.contains(r.team.id())).toList(), season, false);
-            for (int k = 0; k < 3 && k < rest.size(); k++) out.put(rest.get(k).team.id(), 5 + k);
+            // Wild cards are 5 to 7; everyone else keeps going (8 and down) so the standings stay in order.
+            for (int k = 0; k < rest.size(); k++) out.put(rest.get(k).team.id(), 5 + k);
         }
         return out;
     }
