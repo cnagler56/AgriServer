@@ -24,7 +24,7 @@ import org.springframework.stereotype.Service;
 import com.home.playoffs.FootballData.Game;
 
 /**
- * Expected value of one share of each team, from our own model ("Gridiron power
+ * Expected value of one share of each team, from our own model ("Our power
  * ratings"). No betting odds are used.
  *
  * A share pays each level's points if the team reaches it, so its expected value
@@ -64,7 +64,7 @@ public class PlayoffOddsService {
     private static final int LEVELS = 5;
     /** A college team with fewer games than this in the FBS feed is an FCS team. */
     private static final int MIN_FBS_GAMES = 5;
-    static final String SOURCE = "Gridiron power ratings";
+    static final String SOURCE = "Our power ratings";
 
     /**
      * k: how far ratings move per game. homeField: home bonus in rating points
