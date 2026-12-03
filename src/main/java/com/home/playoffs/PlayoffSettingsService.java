@@ -48,6 +48,12 @@ public class PlayoffSettingsService {
         if (s.getTradingOpen() == null) { s.setTradingOpen(Boolean.TRUE); changed = true; }
         if (s.getFieldSet() == null) { s.setFieldSet(Boolean.FALSE); changed = true; }
         if (s.getSeason() == null) { s.setSeason(currentSeason()); changed = true; }
+        if (s.getHouseEnabled() == null) { s.setHouseEnabled(Boolean.TRUE); changed = true; }
+        if (s.getHouseSpreadPercent() == null) { s.setHouseSpreadPercent(8L); changed = true; }
+        if (s.getHouseMinShares() == null) { s.setHouseMinShares(5L); changed = true; }
+        if (s.getHouseMaxShares() == null) { s.setHouseMaxShares(40L); changed = true; }
+        if (s.getHouseMaxPosition() == null) { s.setHouseMaxPosition(300L); changed = true; }
+        if (s.getHouseBankroll() == null) { s.setHouseBankroll(100_000_000L); changed = true; }
         return changed ? repo.save(s) : s;
     }
 

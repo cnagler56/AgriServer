@@ -101,6 +101,7 @@ public class PlayoffGroupService {
     public GroupDetail add(Long playerId, Long groupId, Long newMemberId) {
         PlayoffGroup g = ownedGroup(playerId, groupId);
         PlayoffUser u = users.findById(newMemberId == null ? -1 : newMemberId)
+            .filter(x -> !PlayoffHouseService.isHouse(x))
             .orElseThrow(() -> PlayoffException.notFound("No such player."));
         if (members.findByGroupIdAndPlayerId(g.getId(), u.getId()).isPresent())
             throw PlayoffException.badRequest(u.getDisplayName() + " is already in this group.");
@@ -147,6 +148,7 @@ public class PlayoffGroupService {
         String q = text == null ? "" : text.trim();
         if (q.length() < 2) return List.of();
         return users.findTop20ByDisplayNameContainingIgnoreCaseOrderByDisplayNameAsc(q).stream()
+            .filter(u -> !PlayoffHouseService.isHouse(u))
             .map(u -> new PlayerResult(u.getId(), u.getDisplayName()))
             .toList();
     }

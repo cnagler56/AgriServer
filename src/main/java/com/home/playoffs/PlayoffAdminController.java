@@ -29,11 +29,16 @@ public class PlayoffAdminController {
     private final PlayoffResultsService results;
     private final PlayoffSyncService sync;
     private final EspnClient espn;
+    private final PlayoffHouseService house;
+    private final PlayoffOrderRepository orders;
 
     public PlayoffAdminController(PlayoffAuthService auth, PlayoffMarketService market,
                                   PlayoffSettingsService settings, PlayoffResultsService results,
-                                  PlayoffSyncService sync, EspnClient espn) {
+                                  PlayoffSyncService sync, EspnClient espn, PlayoffHouseService house,
+                                  PlayoffOrderRepository orders) {
         this.espn = espn;
+        this.house = house;
+        this.orders = orders;
         this.auth = auth;
         this.market = market;
         this.settings = settings;
@@ -52,12 +57,38 @@ public class PlayoffAdminController {
         Boolean byeCountsAsWin,
         Boolean tradingOpen,
         Integer season,
-        Boolean fieldSet) {}
+        Boolean fieldSet,
+        Boolean houseEnabled,
+        Long houseSpreadPercent,
+        Long houseMinShares,
+        Long houseMaxShares,
+        Long houseMaxPosition) {}
+
+    private AdminView adminView() {
+        PlayoffSettings s = settings.get();
+        Long houseId = house.houseId();
+        PlayoffViews.PortfolioView p = houseId == null ? null : market.portfolioView(houseId);
+        int quotes = houseId == null ? 0 : orders.findByPlayerIdAndStatus(houseId, PlayoffOrder.Status.OPEN).size();
+        PlayoffViews.HouseView hv = new PlayoffViews.HouseView(
+            Boolean.TRUE.equals(s.getHouseEnabled()), s.getHouseSpreadPercent(), s.getHouseMinShares(),
+            s.getHouseMaxShares(), s.getHouseMaxPosition(), s.getHouseBankroll(),
+            p == null ? null : p.account().points(), p == null ? null : p.account().estimatedValue(),
+            quotes, p == null ? 0 : p.positions().size());
+        return new AdminView(market.rules(s), market.teamRows(), hv);
+    }
+
+    /** Requote the House now (or pull its quotes if it's switched off). */
+    @PostMapping("/house/refresh")
+    public AdminView refreshHouse(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requireAdmin(token);
+        house.refreshNow();
+        return adminView();
+    }
 
     @GetMapping
     public AdminView view(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
         auth.requireAdmin(token);
-        return new AdminView(market.rules(settings.get()), market.teamRows());
+        return adminView();
     }
 
     @PutMapping("/settings")
@@ -72,6 +103,10 @@ public class PlayoffAdminController {
         checkNonNegative("Super Bowl payout", u.payoutSuperBowl(), 0);
         if (u.season() != null && (u.season() < 2000 || u.season() > 2100))
             throw PlayoffException.badRequest("Season must be a year like 2026.");
+        checkNonNegative("House spread", u.houseSpreadPercent(), 1);
+        checkNonNegative("House smallest quote", u.houseMinShares(), 1);
+        checkNonNegative("House largest quote", u.houseMaxShares(), 1);
+        checkNonNegative("House position limit", u.houseMaxPosition(), 1);
         if (Boolean.FALSE.equals(u.fieldSet()) && Boolean.TRUE.equals(settings.get().getFieldSet()))
             throw PlayoffException.badRequest("The playoff field can't be un-set: teams that missed have already been paid out.");
 
@@ -86,12 +121,24 @@ public class PlayoffAdminController {
             if (u.byeCountsAsWin() != null) s.setByeCountsAsWin(u.byeCountsAsWin());
             if (u.tradingOpen() != null) s.setTradingOpen(u.tradingOpen());
             if (u.season() != null) s.setSeason(u.season());
+            if (u.houseEnabled() != null) s.setHouseEnabled(u.houseEnabled());
+            if (u.houseSpreadPercent() != null) s.setHouseSpreadPercent(u.houseSpreadPercent());
+            if (u.houseMinShares() != null) s.setHouseMinShares(u.houseMinShares());
+            if (u.houseMaxShares() != null) s.setHouseMaxShares(u.houseMaxShares());
+            if (u.houseMaxPosition() != null) s.setHouseMaxPosition(u.houseMaxPosition());
+            if (s.getHouseMinShares() > s.getHouseMaxShares())
+                throw PlayoffException.badRequest("The House's smallest quote can't be bigger than its largest.");
             if (settings.maxValue(s) < 1) throw PlayoffException.badRequest("At least one payout must be above 0.");
             settings.save(s);
             return null;
         });
         if (Boolean.TRUE.equals(u.fieldSet())) results.markFieldSet();
-        return new AdminView(market.rules(settings.get()), market.teamRows());
+        // Apply House changes right away (switching it off pulls its quotes).
+        if (u.houseEnabled() != null || u.houseSpreadPercent() != null || u.houseMinShares() != null
+                || u.houseMaxShares() != null || u.houseMaxPosition() != null) {
+            house.refreshNow();
+        }
+        return adminView();
     }
 
     public record CfbTeamRequest(Long espnId, Integer seed) {}
@@ -125,7 +172,7 @@ public class PlayoffAdminController {
             throw PlayoffException.badRequest("Couldn't load the college team list from ESPN right now.");
         }
         results.addCfbTeam(info, req.seed(), "");
-        return new AdminView(market.rules(settings.get()), market.teamRows());
+        return adminView();
     }
 
     /** Take a CFP team back out (only if it has no orders or trades). */
@@ -134,7 +181,7 @@ public class PlayoffAdminController {
                                    @PathVariable Long teamId) {
         auth.requireAdmin(token);
         results.removeCfbTeam(teamId);
-        return new AdminView(market.rules(settings.get()), market.teamRows());
+        return adminView();
     }
 
     @PostMapping("/sync")
@@ -148,7 +195,7 @@ public class PlayoffAdminController {
                                 @PathVariable Long teamId, @RequestBody PlayoffResultsService.ResultsUpdate r) {
         auth.requireAdmin(token);
         results.setResults(teamId, r);
-        return new AdminView(market.rules(settings.get()), market.teamRows());
+        return adminView();
     }
 
     private static void checkNonNegative(String label, Long v, long min) {

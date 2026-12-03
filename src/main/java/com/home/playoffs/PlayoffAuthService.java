@@ -84,8 +84,12 @@ public class PlayoffAuthService {
                 "Password must be at least " + MIN_PASSWORD + " characters.");
         if (users.findByEmail(cleanEmail).isPresent())
             throw new PlayoffException(HttpStatus.CONFLICT, "An account with that email already exists.");
-        if (users.existsByDisplayNameIgnoreCase(cleanName))
+        if (users.existsByDisplayNameIgnoreCase(cleanName)
+                || PlayoffHouseService.HOUSE_NAME.equalsIgnoreCase(cleanName))
             throw new PlayoffException(HttpStatus.CONFLICT, "That display name is taken.");
+        // The House's account is created by the server, never through sign-up.
+        if (PlayoffHouseService.HOUSE_EMAIL.equals(cleanEmail))
+            throw new PlayoffException(HttpStatus.CONFLICT, "An account with that email already exists.");
 
         PlayoffUser u = new PlayoffUser();
         u.setEmail(cleanEmail);

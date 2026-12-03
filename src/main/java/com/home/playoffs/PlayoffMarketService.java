@@ -153,7 +153,7 @@ public class PlayoffMarketService {
     }
 
     /** Validate, check points, save and match one order. Must run inside {@link #locked}. */
-    private PlaceResult placeInLock(Long playerId, Long teamId, Side side, long price, long quantity,
+    PlaceResult placeInLock(Long playerId, Long teamId, Side side, long price, long quantity,
                                     boolean immediateOnly) {
         PlayoffSettings s = settings.get();
         if (!Boolean.TRUE.equals(s.getTradingOpen()))
@@ -362,6 +362,16 @@ public class PlayoffMarketService {
     /** A player who hasn't traded yet has no account row; they count as holding the starting points. */
     private long cashOf(Long playerId, PlayoffSettings s) {
         return accounts.findById(playerId).map(PlayoffAccount::getCash).orElse(s.getStartingPoints());
+    }
+
+    /** Cancel all of a player's open orders on one team. Must run inside {@link #locked}. */
+    void cancelOpenInLock(Long playerId, Long teamId) {
+        LocalDateTime now = LocalDateTime.now();
+        for (PlayoffOrder o : orders.findByPlayerIdAndTeamIdAndStatus(playerId, teamId, Status.OPEN)) {
+            o.setStatus(Status.CANCELLED);
+            o.setUpdatedAt(now);
+            orders.save(o);
+        }
     }
 
     // ── Payouts ──────────────────────────────────────────────────────────
@@ -651,6 +661,7 @@ public class PlayoffMarketService {
             record Entry(PlayoffUser u, long points, long value) {}
             List<Entry> entries = users.findAll().stream()
                 .filter(u -> only == null || only.contains(u.getId()))
+                .filter(u -> !PlayoffHouseService.HOUSE_EMAIL.equals(u.getEmail()))
                 .map(u -> {
                     long pts = cash.getOrDefault(u.getId(), s.getStartingPoints());
                     return new Entry(u, pts, pts + positionValue.getOrDefault(u.getId(), 0L));

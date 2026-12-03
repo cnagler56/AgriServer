@@ -31,9 +31,12 @@ public class PlayoffMarketController {
     private final PlayoffSyncService sync;
     private final PlayoffScoresService scores;
     private final PlayoffSettingsService settings;
+    private final PlayoffHouseService house;
 
     public PlayoffMarketController(PlayoffAuthService auth, PlayoffMarketService market, PlayoffSyncService sync,
-                                   PlayoffScoresService scores, PlayoffSettingsService settings) {
+                                   PlayoffScoresService scores, PlayoffSettingsService settings,
+                                   PlayoffHouseService house) {
+        this.house = house;
         this.auth = auth;
         this.market = market;
         this.sync = sync;
@@ -56,6 +59,7 @@ public class PlayoffMarketController {
         } else {
             sync.syncIfStale();
         }
+        house.refreshSoon();
         return market.marketView(p.getId());
     }
 
@@ -64,6 +68,7 @@ public class PlayoffMarketController {
                          @PathVariable Long teamId) {
         PlayoffUser p = auth.requirePlayer(token);
         sync.syncIfStale();
+        house.refreshSoon();
         return market.teamView(p.getId(), teamId);
     }
 
