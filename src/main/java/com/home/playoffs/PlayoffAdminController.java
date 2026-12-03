@@ -77,6 +77,26 @@ public class PlayoffAdminController {
         return new AdminView(market.rules(s), market.teamRows(), hv);
     }
 
+    /** Every player's open order, grouped by player on the page, so the House can trade against any of them. */
+    @GetMapping("/orders")
+    public PlayoffViews.AdminOrdersView playerOrders(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+        auth.requireAdmin(token);
+        return market.adminOrders(house.houseId());
+    }
+
+    /** quantity null means fill all that's left of the order. */
+    public record FillRequest(Long quantity) {}
+
+    /** The House trades against one player's order at its price. */
+    @PostMapping("/orders/{orderId}/fill")
+    public PlayoffViews.AdminFillResult fillOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                                                 @PathVariable Long orderId,
+                                                 @RequestBody(required = false) FillRequest req) {
+        auth.requireAdmin(token);
+        String message = house.fillOrder(orderId, req == null ? null : req.quantity());
+        return new PlayoffViews.AdminFillResult(message, market.adminOrders(house.houseId()));
+    }
+
     /** Requote the House now (or pull its quotes if it's switched off). */
     @PostMapping("/house/refresh")
     public AdminView refreshHouse(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {

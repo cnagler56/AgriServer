@@ -117,6 +117,26 @@ public class PlayoffHouseService {
         });
     }
 
+    /**
+     * The commissioner has the House trade against one player's order at that
+     * order's price. quantity null means all that's left. Returns a sentence
+     * saying what happened.
+     */
+    public String fillOrder(Long orderId, Long quantity) {
+        return market.locked(() -> {
+            PlayoffSettings s = settings.get();
+            Long houseId = ensureHouse(s).getId();
+            PlayoffOrder o = orders.findById(orderId).orElseThrow(() -> PlayoffException.notFound("No such order."));
+            NflTeam t = teams.findById(o.getTeamId()).orElse(null);
+            PlayoffViews.Fill f = market.fillOrderInLock(houseId, orderId, quantity);
+            Instrument inst = Instrument.parse(o.getInstrument());
+            String what = (t == null ? "" : t.getAbbreviation() + " ")
+                + (inst.isShares() ? inst.unit(f.quantity()) : inst.label() + " " + inst.unit(f.quantity()));
+            return "The House " + (o.getSide() == Side.SELL ? "bought " : "sold ") + f.quantity() + " " + what
+                + " at " + f.price() + ".";
+        });
+    }
+
     /** The House's player id (creating its account on first use), for summaries. */
     public Long houseId() {
         return users.findByEmail(HOUSE_EMAIL).map(PlayoffUser::getId).orElse(null);
