@@ -22,6 +22,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.home.playoffs.PlayoffOrder.Side;
 import com.home.playoffs.PlayoffOrder.Status;
 import com.home.playoffs.PlayoffViews.AccountView;
+import com.home.playoffs.PlayoffViews.AdminOrderView;
+import com.home.playoffs.PlayoffViews.AdminOrdersView;
 import com.home.playoffs.PlayoffViews.BookLevel;
 import com.home.playoffs.PlayoffViews.Fill;
 import com.home.playoffs.PlayoffViews.LeaderRow;
@@ -236,6 +238,83 @@ public class PlayoffMarketService {
             }
         }
         return new PlaceResult(order.getId(), order.getStatus().name(), order.getRemaining(), fills);
+    }
+
+    /**
+     * Trade one specific resting order against {@code takerId} (the House, on
+     * the commissioner's say-so) at that order's price, skipping the queue: the
+     * taker picks whom to trade with. quantity null means all that's left.
+     * Must run inside {@link #locked}.
+     */
+    Fill fillOrderInLock(Long takerId, Long orderId, Long quantity) {
+        PlayoffSettings s = settings.get();
+        if (!Boolean.TRUE.equals(s.getTradingOpen()))
+            throw PlayoffException.badRequest("Trading is closed right now.");
+        PlayoffOrder o = orders.findById(orderId).orElseThrow(() -> PlayoffException.notFound("No such order."));
+        if (o.getStatus() != Status.OPEN) throw PlayoffException.badRequest("That order is no longer open.");
+        if (o.getPlayerId().equals(takerId)) throw PlayoffException.badRequest("That's the House's own order.");
+        NflTeam team = teams.findById(o.getTeamId()).orElseThrow(() -> PlayoffException.notFound("No such team."));
+        if (team.isSettled()) throw PlayoffException.badRequest("Trading in the " + team.getShortName() + " has ended.");
+        long qty = quantity == null ? o.getRemaining() : quantity;
+        if (qty < 1 || qty > o.getRemaining())
+            throw PlayoffException.badRequest("Enter 1 to " + o.getRemaining() + ".");
+
+        boolean takerBuys = o.getSide() == Side.SELL;
+        Long buyer = takerBuys ? takerId : o.getPlayerId();
+        Long seller = takerBuys ? o.getPlayerId() : takerId;
+        LocalDateTime now = LocalDateTime.now();
+        moveShares(buyer, seller, o.getTeamId(), o.getInstrument(), o.getPrice(), qty, s);
+        reduce(o, qty, now);
+        PlayoffTrade t = new PlayoffTrade();
+        t.setTeamId(o.getTeamId());
+        t.setInstrument(o.getInstrument());
+        t.setBuyerId(buyer);
+        t.setSellerId(seller);
+        t.setPrice(o.getPrice());
+        t.setQuantity(qty);
+        t.setCreatedAt(now);
+        trades.save(t);
+
+        long max = settings.maxValue(s);
+        if (committed(takerId, max, null) > cashOf(takerId, s))
+            throw PlayoffException.badRequest("The House doesn't have enough points free for that trade.");
+        if (committed(o.getPlayerId(), max, null) > cashOf(o.getPlayerId(), s))
+            throw new IllegalStateException("Playoffs points check failed for player " + o.getPlayerId());
+        return new Fill(o.getPrice(), qty);
+    }
+
+    /** Every open order from real players (not the House), for the commissioner. */
+    public AdminOrdersView adminOrders(Long houseId) {
+        oddsService.ensureLoaded();
+        PlayoffSettings s = settings.get();
+        return readTx.execute(status -> {
+            Snapshot snap = new Snapshot(s);
+            Map<Long, PlayoffUser> people = users.findAll().stream()
+                .collect(Collectors.toMap(PlayoffUser::getId, u -> u));
+            List<AdminOrderView> list = orders.findByStatus(Status.OPEN).stream()
+                .filter(o -> houseId == null || !o.getPlayerId().equals(houseId))
+                .map(o -> {
+                    PlayoffUser u = people.get(o.getPlayerId());
+                    NflTeam t = snap.teamsById.get(o.getTeamId());
+                    Instrument inst = Instrument.parse(o.getInstrument());
+                    Long fair = t == null ? null : fairValue(t, inst, snap.odds.get(t.getId()), s);
+                    return new AdminOrderView(o.getId(), o.getPlayerId(),
+                        u == null ? "Unknown" : u.getDisplayName(), u == null ? "" : u.getEmail(),
+                        o.getTeamId(), t == null ? "" : t.getAbbreviation(), t == null ? "" : t.getDisplayName(),
+                        t == null ? "" : t.getLeague(), inst.code(), inst.label(), o.getSide().name(),
+                        o.getPrice(), o.getQuantity(), o.getRemaining(), instant(o.getCreatedAt()), fair);
+                })
+                .sorted(Comparator.comparing((AdminOrderView x) -> x.playerName().toLowerCase())
+                    .thenComparing(AdminOrderView::playerId)
+                    .thenComparing(AdminOrderView::createdAt, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+            Long points = null, available = null;
+            if (houseId != null && accounts.existsById(houseId)) {
+                points = cashOf(houseId, s);
+                available = points - committed(houseId, snap.max, null);
+            }
+            return new AdminOrdersView(points, available, list);
+        });
     }
 
     public void cancelOrder(Long playerId, Long orderId) {

@@ -183,6 +183,38 @@ public final class PlayoffViews {
     public record AdminView(RulesView rules, List<TeamRow> teams, HouseView house) {}
 
     /**
+     * A player's open order, for the commissioner. fairValue: what one unit is
+     * worth by our model (null until it has loaded), to judge whether the House
+     * gets a good price by trading against it.
+     */
+    public record AdminOrderView(
+        long orderId,
+        long playerId,
+        String playerName,
+        String playerEmail,
+        long teamId,
+        String teamAbbreviation,
+        String teamName,
+        String league,
+        String instrument,
+        String instrumentLabel,
+        String side,
+        long price,
+        long quantity,
+        long remaining,
+        Instant createdAt,
+        Long fairValue) {}
+
+    /**
+     * Every player's open orders, plus the House's points so the commissioner can
+     * see what it can afford. housePoints/houseAvailable are null until the House has first run.
+     */
+    public record AdminOrdersView(Long housePoints, Long houseAvailable, List<AdminOrderView> orders) {}
+
+    /** Result of the House trading against one order. */
+    public record AdminFillResult(String message, AdminOrdersView orders) {}
+
+    /**
      * The House (automatic market maker) settings and how it's doing, for the
      * commissioner. points/estimatedValue are null until it has first run.
      */
