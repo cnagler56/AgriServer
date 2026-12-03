@@ -17,4 +17,9 @@ public interface PlayoffOrderRepository extends JpaRepository<PlayoffOrder, Long
     List<PlayoffOrder> findByPlayerIdAndStatus(Long playerId, PlayoffOrder.Status status);
 
     List<PlayoffOrder> findByPlayerIdAndTeamIdAndStatus(Long playerId, Long teamId, PlayoffOrder.Status status);
+
+    List<PlayoffOrder> findByTeamIdAndInstrumentAndStatus(Long teamId, String instrument, PlayoffOrder.Status status);
+
+    List<PlayoffOrder> findByPlayerIdAndTeamIdAndInstrumentAndStatus(Long playerId, Long teamId, String instrument,
+                                                                     PlayoffOrder.Status status);
 }

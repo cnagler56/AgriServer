@@ -25,6 +25,10 @@ public class PlayoffTrade {
     @Column(nullable = false)
     private Long teamId;
 
+    /** "S" for shares, or an option such as "C4000" / "P2000". See {@link Instrument}. */
+    @Column(nullable = false, length = 8, columnDefinition = "varchar(8) not null default 'S'")
+    private String instrument = Instrument.SHARES_CODE;
+
     @Column(nullable = false)
     private Long buyerId;
 
@@ -43,6 +47,9 @@ public class PlayoffTrade {
 
     public Long getTeamId() { return teamId; }
     public void setTeamId(Long teamId) { this.teamId = teamId; }
+
+    public String getInstrument() { return instrument == null ? Instrument.SHARES_CODE : instrument; }
+    public void setInstrument(String instrument) { this.instrument = instrument; }
 
     public Long getBuyerId() { return buyerId; }
     public void setBuyerId(Long buyerId) { this.buyerId = buyerId; }

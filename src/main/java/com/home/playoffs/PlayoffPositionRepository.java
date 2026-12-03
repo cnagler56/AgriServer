@@ -9,7 +9,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface PlayoffPositionRepository extends JpaRepository<PlayoffPosition, Long> {
 
-    Optional<PlayoffPosition> findByPlayerIdAndTeamId(Long playerId, Long teamId);
+    Optional<PlayoffPosition> findByPlayerIdAndTeamIdAndInstrument(Long playerId, Long teamId, String instrument);
 
     List<PlayoffPosition> findByPlayerId(Long playerId);
 

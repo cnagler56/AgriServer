@@ -21,6 +21,7 @@ import jakarta.persistence.Table;
     name = "playoff_orders",
     indexes = {
         @Index(name = "idx_playoff_orders_team_status", columnList = "teamId,status"),
+        @Index(name = "idx_playoff_orders_team_inst_status", columnList = "teamId,instrument,status"),
         @Index(name = "idx_playoff_orders_player_status", columnList = "playerId,status")
     }
 )
@@ -39,6 +40,10 @@ public class PlayoffOrder {
 
     @Column(nullable = false)
     private Long teamId;
+
+    /** "S" for shares, or an option such as "C4000" / "P2000". See {@link Instrument}. */
+    @Column(nullable = false, length = 8, columnDefinition = "varchar(8) not null default 'S'")
+    private String instrument = Instrument.SHARES_CODE;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 4)
@@ -68,6 +73,9 @@ public class PlayoffOrder {
 
     public Long getTeamId() { return teamId; }
     public void setTeamId(Long teamId) { this.teamId = teamId; }
+
+    public String getInstrument() { return instrument == null ? Instrument.SHARES_CODE : instrument; }
+    public void setInstrument(String instrument) { this.instrument = instrument; }
 
     public Side getSide() { return side; }
     public void setSide(Side side) { this.side = side; }

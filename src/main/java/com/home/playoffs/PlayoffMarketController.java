@@ -44,11 +44,16 @@ public class PlayoffMarketController {
         this.settings = settings;
     }
 
-    /** immediateOnly: trade what you can right now and cancel the rest, instead of leaving it in the book. */
-    public record OrderRequest(Long teamId, PlayoffOrder.Side side, Long price, Long quantity, Boolean immediateOnly) {}
+    /**
+     * instrument: "S" (or null) for shares, or an option such as "C4000" / "P2000".
+     * immediateOnly: trade what you can right now and cancel the rest, instead of leaving it in the book.
+     */
+    public record OrderRequest(Long teamId, String instrument, PlayoffOrder.Side side, Long price, Long quantity,
+                               Boolean immediateOnly) {}
 
-    /** A bid, an offer, or both. Leave a side's fields null to skip it. */
-    public record QuoteRequest(Long teamId, Long bidPrice, Long bidQuantity, Long offerPrice, Long offerQuantity) {}
+    /** A bid, an offer, or both. Leave a side's fields null to skip it. instrument as for orders. */
+    public record QuoteRequest(Long teamId, String instrument, Long bidPrice, Long bidQuantity,
+                               Long offerPrice, Long offerQuantity) {}
 
     @GetMapping("/market")
     public MarketView market(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
@@ -65,18 +70,19 @@ public class PlayoffMarketController {
 
     @GetMapping("/teams/{teamId}")
     public TeamView team(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
-                         @PathVariable Long teamId) {
+                         @PathVariable Long teamId,
+                         @RequestParam(required = false) String instrument) {
         PlayoffUser p = auth.requirePlayer(token);
         sync.syncIfStale();
         house.refreshSoon();
-        return market.teamView(p.getId(), teamId);
+        return market.teamView(p.getId(), teamId, instrument);
     }
 
     @PostMapping("/orders")
     public PlaceResult placeOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                   @RequestBody OrderRequest req) {
         PlayoffUser p = auth.requirePlayer(token);
-        return market.placeOrder(p.getId(), req.teamId(), req.side(), req.price(), req.quantity(),
+        return market.placeOrder(p.getId(), req.teamId(), req.instrument(), req.side(), req.price(), req.quantity(),
             Boolean.TRUE.equals(req.immediateOnly()));
     }
 
@@ -84,7 +90,7 @@ public class PlayoffMarketController {
     public QuoteResult placeQuote(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                   @RequestBody QuoteRequest req) {
         PlayoffUser p = auth.requirePlayer(token);
-        return market.placeQuote(p.getId(), req.teamId(), req.bidPrice(), req.bidQuantity(),
+        return market.placeQuote(p.getId(), req.teamId(), req.instrument(), req.bidPrice(), req.bidQuantity(),
             req.offerPrice(), req.offerQuantity());
     }
 
