@@ -8,29 +8,29 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
-import com.home.playoffs.EspnClient.Game;
-import com.home.playoffs.EspnClient.Scoreboard;
+import com.home.playoffs.FootballData.Game;
+import com.home.playoffs.FootballData.Scoreboard;
 
 /**
- * This week's NFL games and scores from ESPN, cached for a minute so a room
- * full of players refreshing doesn't hit ESPN once each.
+ * This week's games and final scores (see {@link FootballData}, which has no
+ * live in-game scores), cached for a minute.
  */
 @Service
 public class PlayoffScoresService {
 
     private static final Duration CACHE_FOR = Duration.ofSeconds(60);
 
-    private final EspnClient espn;
+    private final FootballData data;
     private final Map<String, ScoresView> cached = new HashMap<>();
     private final Map<String, Instant> cachedAt = new HashMap<>();
 
-    public PlayoffScoresService(EspnClient espn) {
-        this.espn = espn;
+    public PlayoffScoresService(FootballData data) {
+        this.data = data;
     }
 
     public record TeamScore(String abbreviation, String name, String score, boolean winner) {}
 
-    /** state is "pre", "in" or "post"; detail is ESPN's short status, e.g. "Final" or "Q3 5:21". */
+    /** state is "pre" or "post"; detail is "Final" when finished. */
     public record GameView(String id, String date, String state, String detail, TeamScore away, TeamScore home) {}
 
     public record ScoresView(String label, List<GameView> games) {}
@@ -42,10 +42,11 @@ public class PlayoffScoresService {
         if (hit != null && Instant.now().isBefore(cachedAt.get(key).plus(CACHE_FOR))) return hit;
         Scoreboard sb;
         try {
-            sb = espn.currentScoreboard(key);
+            sb = data.currentScoreboard(key);
         } catch (Exception e) {
             if (hit != null) return hit;
-            throw PlayoffException.badRequest("Couldn't load scores from ESPN right now.");
+            throw PlayoffException.badRequest(League.CFB.equals(key) && !data.collegeAvailable()
+                ? "College scores aren't set up yet." : "Couldn't load scores right now.");
         }
         List<GameView> games = sb.games().stream().map(PlayoffScoresService::view).toList();
         ScoresView v = new ScoresView(League.CFB.equals(key) ? cfbLabel(sb, sb.games()) : label(sb), games);
@@ -59,7 +60,7 @@ public class PlayoffScoresService {
             return games.stream().anyMatch(g -> g.headline() != null && g.headline().contains("College Football Playoff"))
                 ? "College Football Playoff and bowls" : "Bowl season";
         }
-        return "College week " + sb.week();
+        return "College games this week";
     }
 
     private static GameView view(Game g) {

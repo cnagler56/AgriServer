@@ -8,8 +8,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 /**
- * One NFL team and how far it has got. The id is ESPN's team id, so syncs from
- * ESPN can upsert by id. Milestone flags are nullable wrappers (null = not yet)
+ * One team and how far it has got. The id is ESPN's team id (the numbering our
+ * data sources share), so syncs can upsert by id. Milestone flags are nullable wrappers (null = not yet)
  * so new columns can be added later without breaking existing rows.
  *
  * Once a team's final value is known (knocked out, missed the playoffs, or won
@@ -44,7 +44,7 @@ public class NflTeam {
     private Integer losses;
     private Integer ties;
 
-    /** Current playoff seed from ESPN standings (1-7 are in), or null. */
+    /** Current playoff seed (projected until the field is set; 1-7 are in), or null. */
     private Integer playoffSeed;
 
     private Boolean madePlayoffs;
