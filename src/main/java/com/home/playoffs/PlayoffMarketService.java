@@ -89,13 +89,18 @@ public class PlayoffMarketService {
     private final PlayoffSettlementRepository settlements;
     private final PlayoffUserRepository users;
     private final PlayoffOddsService oddsService;
+    private final PlayoffNotifyService notify;
+    private final PlayoffDirectOfferRepository directOffers;
 
     public PlayoffMarketService(PlatformTransactionManager txManager, PlayoffSettingsService settings,
                                 NflTeamRepository teams, PlayoffAccountRepository accounts,
                                 PlayoffPositionRepository positions, PlayoffOrderRepository orders,
                                 PlayoffTradeRepository trades, PlayoffSettlementRepository settlements,
-                                PlayoffUserRepository users, PlayoffOddsService oddsService) {
+                                PlayoffUserRepository users, PlayoffOddsService oddsService,
+                                PlayoffNotifyService notify, PlayoffDirectOfferRepository directOffers) {
+        this.directOffers = directOffers;
         this.oddsService = oddsService;
+        this.notify = notify;
         this.tx = new TransactionTemplate(txManager);
         this.readTx = new TransactionTemplate(txManager);
         this.readTx.setReadOnly(true);
@@ -280,6 +285,9 @@ public class PlayoffMarketService {
             throw PlayoffException.badRequest("The House doesn't have enough points free for that trade.");
         if (committed(o.getPlayerId(), max, null) > cashOf(o.getPlayerId(), s))
             throw new IllegalStateException("Playoffs points check failed for player " + o.getPlayerId());
+        Instrument inst = Instrument.parse(o.getInstrument());
+        notify.orderTraded(o.getPlayerId(), team, inst, o.getSide(), qty, o.getPrice(), o.getRemaining());
+        if (inst.isShares()) notify.sharesTraded(team, o.getPrice());
         return new Fill(o.getPrice(), qty);
     }
 
@@ -370,8 +378,12 @@ public class PlayoffMarketService {
 
             counterparties.add(resting.getPlayerId());
             fills.add(new Fill(price, qty));
+            notify.orderTraded(resting.getPlayerId(), teams.findById(incoming.getTeamId()).orElse(null),
+                Instrument.parse(incoming.getInstrument()), resting.getSide(), qty, price, resting.getRemaining());
         }
         orders.save(incoming);
+        if (!fills.isEmpty() && Instrument.SHARES_CODE.equals(incoming.getInstrument()))
+            notify.sharesTraded(teams.findById(incoming.getTeamId()).orElse(null), fills.get(fills.size() - 1).price());
         return fills;
     }
 
@@ -442,6 +454,11 @@ public class PlayoffMarketService {
             held.put(bookKey(p.getTeamId(), p.getInstrument()), p.getQuantity());
 
         List<PlayoffOrder> open = new ArrayList<>(orders.findByPlayerIdAndStatus(playerId, Status.OPEN));
+        // Direct bids and offers this player sent are held for exactly like open orders.
+        for (PlayoffDirectOffer d : directOffers.findByFromIdAndStatusAndExpiresAtAfter(
+                playerId, PlayoffDirectOffer.Status.PENDING, LocalDateTime.now())) {
+            open.add(asOrder(d));
+        }
         if (extra != null) open.add(extra);
 
         long reserved = 0;
@@ -471,6 +488,57 @@ public class PlayoffMarketService {
             }
         }
         return new Commitments(reserved, forOrders);
+    }
+
+    /** A direct offer as an unsaved order, for points checks. */
+    static PlayoffOrder asOrder(PlayoffDirectOffer d) {
+        PlayoffOrder o = new PlayoffOrder();
+        o.setPlayerId(d.getFromId());
+        o.setTeamId(d.getTeamId());
+        o.setInstrument(d.getInstrument());
+        o.setSide(d.getSide());
+        o.setPrice(d.getPrice());
+        o.setQuantity(d.getQuantity());
+        o.setRemaining(d.getQuantity());
+        o.setStatus(Status.OPEN);
+        return o;
+    }
+
+    /** Points the player would be short if {@code extra} were added to what's already held. Must run inside {@link #locked}. */
+    long shortfallInLock(Long playerId, PlayoffOrder extra) {
+        PlayoffSettings s = settings.get();
+        return committed(playerId, settings.maxValue(s), extra) - cashOf(playerId, s);
+    }
+
+    /**
+     * Trade a direct offer that its recipient accepted, at its price, all of it.
+     * The offer must already be marked accepted (so its hold is released). Off
+     * the order book: it doesn't set the last price or trigger price alerts, so
+     * two friends can't move a team's price for everyone. Must run inside {@link #locked}.
+     */
+    void tradeDirectInLock(PlayoffDirectOffer d) {
+        PlayoffSettings s = settings.get();
+        if (!Boolean.TRUE.equals(s.getTradingOpen()))
+            throw PlayoffException.badRequest("Trading is closed right now.");
+        NflTeam team = teams.findById(d.getTeamId()).orElseThrow(() -> PlayoffException.notFound("No such team."));
+        if (team.isSettled()) throw PlayoffException.badRequest("Trading in the " + team.getShortName() + " has ended.");
+        boolean senderBuys = d.getSide() == Side.BUY;
+        Long buyer = senderBuys ? d.getFromId() : d.getToId();
+        Long seller = senderBuys ? d.getToId() : d.getFromId();
+        moveShares(buyer, seller, d.getTeamId(), d.getInstrument(), d.getPrice(), d.getQuantity(), s);
+        long max = settings.maxValue(s);
+        long short1 = committed(d.getToId(), max, null) - cashOf(d.getToId(), s);
+        if (short1 > 0)
+            throw PlayoffException.badRequest("Not enough points. Taking this needs " + short1
+                + " more points than you have available.");
+        if (committed(d.getFromId(), max, null) > cashOf(d.getFromId(), s))
+            throw PlayoffException.badRequest("The sender no longer has enough points free for this, so it can't trade.");
+    }
+
+    /** Model fair values for every team, computed once. */
+    Map<Long, PlayoffOddsService.TeamOdds> oddsNow() {
+        oddsService.ensureLoaded();
+        return oddsService.compute(teams.findAll(), settings.get());
     }
 
     private PlayoffAccount accountForUpdate(Long playerId, PlayoffSettings s) {
@@ -527,8 +595,16 @@ public class PlayoffMarketService {
             o.setUpdatedAt(now);
             orders.save(o);
         }
+        for (PlayoffDirectOffer d : directOffers.findByTeamIdAndStatus(team.getId(), PlayoffDirectOffer.Status.PENDING)) {
+            d.setStatus(PlayoffDirectOffer.Status.CLOSED);
+            d.setRespondedAt(now);
+            directOffers.save(d);
+        }
+        Map<Long, List<PlayoffNotifyService.PayoutLine>> paid = new java.util.LinkedHashMap<>();
         for (PlayoffPosition p : positions.findByTeamId(team.getId())) {
             long per = Instrument.parse(p.getInstrument()).payoff(value);
+            paid.computeIfAbsent(p.getPlayerId(), k -> new ArrayList<>()).add(new PlayoffNotifyService.PayoutLine(
+                Instrument.parse(p.getInstrument()), p.getQuantity(), per, p.getQuantity() * per));
             long amount = p.getQuantity() * per;
             PlayoffAccount a = accountForUpdate(p.getPlayerId(), s);
             a.setCash(a.getCash() + amount);
@@ -550,6 +626,7 @@ public class PlayoffMarketService {
         team.setSettledAt(now);
         team.setUpdatedAt(now);
         teams.save(team);
+        notify.teamPaidOut(team, value, paid);
     }
 
     // ── Views ────────────────────────────────────────────────────────────

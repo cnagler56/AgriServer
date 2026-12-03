@@ -51,6 +51,7 @@ public class PlayoffSyncService {
     private final PlayoffResultsService results;
     private final PlayoffSettingsService settings;
     private final NflTeamRepository teams;
+    private final PlayoffNotifyService notify;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "playoffs-sync");
@@ -59,7 +60,9 @@ public class PlayoffSyncService {
     });
 
     public PlayoffSyncService(FootballData data, PlayoffMarketService market, PlayoffResultsService results,
-                              PlayoffSettingsService settings, NflTeamRepository teams) {
+                              PlayoffSettingsService settings, NflTeamRepository teams,
+                              PlayoffNotifyService notify) {
+        this.notify = notify;
         this.data = data;
         this.market = market;
         this.results = results;
@@ -157,6 +160,7 @@ public class PlayoffSyncService {
         LocalDateTime now = LocalDateTime.now();
         Map<Long, NflTeam> byId = new HashMap<>();
         for (NflTeam t : teams.findAll()) byId.put(t.getId(), t);
+        Map<Long, String> resultsBefore = PlayoffNotifyService.resultState(byId.values());
 
         int added = 0;
         for (StandingRow row : standings) {
@@ -236,6 +240,7 @@ public class PlayoffSyncService {
         if (cfpError != null) msg.append("; CFP sync skipped: ").append(cfpError);
         else applyCfp(cfpGames, cfpField, byId, s, now, msg);
 
+        notify.resultsChanged(resultsBefore, byId.values());
         int paid = results.settleAllFinal(s);
         if (paid > 0) msg.append("; ").append(paid).append(" teams paid out");
 

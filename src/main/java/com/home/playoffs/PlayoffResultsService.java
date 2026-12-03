@@ -1,6 +1,7 @@
 package com.home.playoffs;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -20,9 +21,11 @@ public class PlayoffResultsService {
     private final PlayoffMarketService market;
     private final PlayoffSettingsService settings;
     private final NflTeamRepository teams;
+    private final PlayoffNotifyService notify;
 
     public PlayoffResultsService(PlayoffMarketService market, PlayoffSettingsService settings,
-                                 NflTeamRepository teams) {
+                                 NflTeamRepository teams, PlayoffNotifyService notify) {
+        this.notify = notify;
         this.market = market;
         this.settings = settings;
         this.teams = teams;
@@ -82,6 +85,7 @@ public class PlayoffResultsService {
                 throw PlayoffException.badRequest("The " + t.getShortName()
                     + " have already been paid out at " + t.getSettledValue() + " per share, so their results are final.");
             }
+            Map<Long, String> before = PlayoffNotifyService.resultState(List.of(t));
             t.setMadePlayoffs(made);
             t.setWonWildCard(wc);
             t.setWonDivisional(div);
@@ -90,6 +94,7 @@ public class PlayoffResultsService {
             t.setEliminated(out);
             t.setUpdatedAt(LocalDateTime.now());
             teams.save(t);
+            notify.resultsChanged(before, List.of(t));
             settleIfFinal(t, s);
             return null;
         });
