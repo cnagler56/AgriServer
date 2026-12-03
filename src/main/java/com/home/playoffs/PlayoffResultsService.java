@@ -6,7 +6,7 @@ import java.util.List;
 import org.springframework.stereotype.Service;
 
 /**
- * Applies playoff results to teams (from the ESPN sync or the commissioner) and
+ * Applies playoff results to teams (from the sync or the commissioner) and
  * pays a team out as soon as its final value is known:
  *   - knocked out of the playoffs: pays what it earned so far,
  *   - won the Super Bowl: pays the full amount,
@@ -120,11 +120,11 @@ public class PlayoffResultsService {
     // ── College Football Playoff field ───────────────────────────────────
 
     /**
-     * Add one CFP team by hand (the ESPN sync adds the whole field on its own
+     * Add one CFP team by hand (the sync adds the whole field on its own
      * once the bracket is out). It starts as having made the playoff; a top-4
      * seed also gets the First Round points if a bye counts as a win.
      */
-    public void addCfbTeam(EspnClient.TeamInfo info, int seed, String record) {
+    public void addCfbTeam(FootballData.TeamInfo info, int seed, String record) {
         if (seed < 1 || seed > League.CFB_FIELD_SIZE)
             throw PlayoffException.badRequest("Seed must be 1 to " + League.CFB_FIELD_SIZE + ".");
         market.locked(() -> {
@@ -142,7 +142,7 @@ public class PlayoffResultsService {
         });
     }
 
-    /** Build a CFP team row. Used by the commissioner and the ESPN sync. */
+    /** Build a CFP team row. Used by the commissioner and the sync. */
     static NflTeam newCfbTeam(long id, String abbr, String displayName, String shortName, Integer seed,
                               String record, PlayoffSettings s) {
         NflTeam t = new NflTeam();

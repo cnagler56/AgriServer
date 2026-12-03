@@ -28,15 +28,15 @@ public class PlayoffAdminController {
     private final PlayoffSettingsService settings;
     private final PlayoffResultsService results;
     private final PlayoffSyncService sync;
-    private final EspnClient espn;
+    private final FootballData data;
     private final PlayoffHouseService house;
     private final PlayoffOrderRepository orders;
 
     public PlayoffAdminController(PlayoffAuthService auth, PlayoffMarketService market,
                                   PlayoffSettingsService settings, PlayoffResultsService results,
-                                  PlayoffSyncService sync, EspnClient espn, PlayoffHouseService house,
+                                  PlayoffSyncService sync, FootballData data, PlayoffHouseService house,
                                   PlayoffOrderRepository orders) {
-        this.espn = espn;
+        this.data = data;
         this.house = house;
         this.orders = orders;
         this.auth = auth;
@@ -145,31 +145,31 @@ public class PlayoffAdminController {
 
     /** FBS teams to pick from when adding a CFP team by hand. */
     @GetMapping("/cfb/fbs-teams")
-    public List<EspnClient.TeamInfo> fbsTeams(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
+    public List<FootballData.TeamInfo> fbsTeams(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
         auth.requireAdmin(token);
         try {
-            return espn.fbsTeams().stream()
-                .sorted(java.util.Comparator.comparing(EspnClient.TeamInfo::displayName))
+            return data.fbsTeams().stream()
+                .sorted(java.util.Comparator.comparing(FootballData.TeamInfo::displayName))
                 .toList();
         } catch (Exception e) {
-            throw PlayoffException.badRequest("Couldn't load the college team list from ESPN right now.");
+            throw PlayoffException.badRequest("Couldn't load the college team list right now: " + e.getMessage());
         }
     }
 
-    /** Add one CFP team by hand, with its seed. The ESPN sync adds the whole field on its own once the bracket is out. */
+    /** Add one CFP team by hand, with its seed. The sync adds the whole field on its own once the bracket is out. */
     @PostMapping("/cfb/teams")
     public AdminView addCfbTeam(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                 @RequestBody CfbTeamRequest req) {
         auth.requireAdmin(token);
         if (req.espnId() == null || req.seed() == null) throw PlayoffException.badRequest("Choose a team and a seed.");
-        EspnClient.TeamInfo info;
+        FootballData.TeamInfo info;
         try {
-            info = espn.fbsTeams().stream().filter(t -> t.espnId() == req.espnId()).findFirst()
+            info = data.fbsTeams().stream().filter(t -> t.espnId() == req.espnId()).findFirst()
                 .orElseThrow(() -> PlayoffException.notFound("No such FBS team."));
         } catch (PlayoffException e) {
             throw e;
         } catch (Exception e) {
-            throw PlayoffException.badRequest("Couldn't load the college team list from ESPN right now.");
+            throw PlayoffException.badRequest("Couldn't load the college team list right now: " + e.getMessage());
         }
         results.addCfbTeam(info, req.seed(), "");
         return adminView();

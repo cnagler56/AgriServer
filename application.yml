@@ -2,6 +2,10 @@ server:
   port: ${SERVER_PORT:8081}
 
 spring:
+  # Local settings such as CFBD_API_KEY can go in a plain .env file (gitignored).
+  config:
+    import: optional:file:.env[.properties]
+
   datasource:
     url: ${DB_URL:jdbc:mysql://localhost:3306/corn}
     username: ${DB_USER:root}

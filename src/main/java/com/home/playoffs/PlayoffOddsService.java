@@ -7,7 +7,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,16 +15,13 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import com.home.playoffs.EspnClient.Game;
-import com.home.playoffs.EspnClient.Scoreboard;
+import com.home.playoffs.FootballData.Game;
 
 /**
  * Expected value of one share of each team, from our own model ("Gridiron power
@@ -55,7 +51,8 @@ import com.home.playoffs.EspnClient.Scoreboard;
  *    Because every run has exactly the right number of teams at each level, the
  *    chances add up correctly (14 playoff teams, 1 champion, and so on).
  *
- * Game data is fetched from ESPN in the background and kept for 30 minutes.
+ * Game data (nflverse for the NFL, CollegeFootballData for college, see
+ * {@link FootballData}) is fetched in the background and kept for 30 minutes.
  * Simulations are rerun when the data or any team's results change.
  */
 @Service
@@ -101,22 +98,23 @@ public class PlayoffOddsService {
     /** Chance of earning each level's payout (0 to 1), and the resulting expected value. */
     public record TeamOdds(double[] chances, long expectedValue) {}
 
-    private final EspnClient espn;
+    private final FootballData data;
+    private final NflTeamRepository teamRepo;
     private final PlayoffSettingsService settings;
     private final AtomicBoolean refreshing = new AtomicBoolean(false);
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> daemon(r, "playoffs-odds"));
     private final ExecutorService simExecutor = Executors.newSingleThreadExecutor(r -> daemon(r, "playoffs-sim"));
-    private final ExecutorService fetchPool = Executors.newFixedThreadPool(6, r -> daemon(r, "playoffs-fetch"));
     /** Last season's final ratings (already pulled toward average), by league + season. They don't change. */
     private final Map<String, Map<Long, Double>> priorRatings = new ConcurrentHashMap<>();
     private final Map<String, Sim> sims = new ConcurrentHashMap<>();
     private final Set<String> simRunning = ConcurrentHashMap.newKeySet();
 
-    private volatile ModelData data;
+    private volatile ModelData model;
     private volatile Instant lastAttempt = Instant.EPOCH;
 
-    public PlayoffOddsService(EspnClient espn, PlayoffSettingsService settings) {
-        this.espn = espn;
+    public PlayoffOddsService(FootballData data, PlayoffSettingsService settings, NflTeamRepository teamRepo) {
+        this.data = data;
+        this.teamRepo = teamRepo;
         this.settings = settings;
     }
 
@@ -128,23 +126,23 @@ public class PlayoffOddsService {
 
     /** Where the values come from and when the game data was last updated. Null fields until loaded. */
     public PlayoffViews.OddsInfo info() {
-        ModelData d = data;
+        ModelData d = model;
         return d == null ? new PlayoffViews.OddsInfo(null, null) : new PlayoffViews.OddsInfo(SOURCE, d.fetchedAt());
     }
 
     /**
-     * Make sure game data is loaded. The first time this waits (a few seconds) so
+     * Make sure game data is loaded. The first time this waits (a second or two) so
      * the page shows values right away; after that stale data is refreshed in the
      * background and the old data is used meanwhile.
      */
     public void ensureLoaded() {
         Instant now = Instant.now();
-        ModelData d = data;
+        ModelData d = model;
         if (d != null && d.fetchedAt().plus(KEEP_FOR).isAfter(now)) return;
         if (lastAttempt.plus(RETRY_AFTER).isAfter(now)) return;
         if (d == null) {
             synchronized (this) {
-                if (data == null && !lastAttempt.plus(RETRY_AFTER).isAfter(Instant.now())) refresh();
+                if (model == null && !lastAttempt.plus(RETRY_AFTER).isAfter(Instant.now())) refresh();
             }
         } else if (refreshing.compareAndSet(false, true)) {
             executor.submit(() -> {
@@ -163,17 +161,20 @@ public class PlayoffOddsService {
             log.warn("[PLAYOFFS] couldn't load NFL games for the power ratings: {}", e.getMessage());
         }
         try {
-            cfb = load(League.CFB, season);
+            // College data has a monthly call limit, so only load it once there are college teams to value.
+            if (data.collegeAvailable() && teamRepo.findAll().stream().anyMatch(t -> !League.isNfl(t))) {
+                cfb = load(League.CFB, season);
+            }
         } catch (Exception e) {
             log.warn("[PLAYOFFS] couldn't load college games for the power ratings: {}", e.getMessage());
         }
-        ModelData old = data;
+        ModelData old = model;
         if (old != null && old.season() == season) {
             if (nfl == null) nfl = old.nfl();
             if (cfb == null) cfb = old.cfb();
         }
         if (nfl == null && cfb == null) return;
-        data = new ModelData(season, nfl, cfb, Instant.now());
+        model = new ModelData(season, nfl, cfb, Instant.now());
     }
 
     // ------------------------------------------------------------------ ratings
@@ -193,14 +194,7 @@ public class PlayoffOddsService {
             points.merge(g.home(), m > 0 ? 1 : m == 0 ? 0.5 : 0, Double::sum);
             points.merge(g.away(), m < 0 ? 1 : m == 0 ? 0.5 : 0, Double::sum);
         }
-        Map<Long, String> divisions = Map.of();
-        if (League.NFL.equals(league)) {
-            try {
-                divisions = espn.nflDivisions(season);
-            } catch (Exception e) {
-                log.warn("[PLAYOFFS] couldn't load NFL divisions: {}", e.getMessage());
-            }
-        }
+        Map<Long, String> divisions = League.NFL.equals(league) ? data.nflDivisions() : Map.of();
         return new LeagueData(elo, remaining, points, divisions);
     }
 
@@ -223,43 +217,23 @@ public class PlayoffOddsService {
         }
     }
 
-    /** Every game of the season (scheduled and played), oldest first. */
-    private List<G> fetchSeason(String league, int season) throws Exception {
+    /** Every game of the season (scheduled and played), oldest first, with our team ids. */
+    private List<G> fetchSeason(String league, int season) {
         boolean cfb = League.CFB.equals(league);
-        List<int[]> weeks = new ArrayList<>(); // {seasonType, week}
-        if (cfb) {
-            for (int w = 1; w <= 16; w++) weeks.add(new int[] { 2, w });
-            weeks.add(new int[] { 3, 0 });
-        } else {
-            for (int w = 1; w <= 18; w++) weeks.add(new int[] { 2, w });
-            for (int w : new int[] { 1, 2, 3, 5 }) weeks.add(new int[] { 3, w }); // week 4 is the Pro Bowl
-        }
-        List<Future<Scoreboard>> pending = new ArrayList<>();
-        for (int[] wk : weeks) pending.add(fetchPool.submit(() -> espn.weekGames(league, season, wk[0], wk[1])));
-        Map<String, G> out = new LinkedHashMap<>();
-        for (int i = 0; i < weeks.size(); i++) {
-            Scoreboard sb = pending.get(i).get(60, TimeUnit.SECONDS);
-            int type = weeks.get(i)[0];
-            // ESPN answers a week it doesn't have with some other week; skip those.
-            if (sb.seasonYear() != 0 && sb.seasonYear() != season) continue;
-            if (sb.seasonType() != 0 && sb.seasonType() != type) continue;
-            for (Game g : sb.games()) {
-                if (!g.bothTeamsKnown()) continue;
-                long h = g.home().teamId(), a = g.away().teamId();
-                if (cfb) {
-                    h = League.cfbTeamId(h);
-                    a = League.cfbTeamId(a);
-                }
-                out.putIfAbsent(g.id(), new G(g.id(), g.date(), h, a, g.neutral(), score(g.home()), score(g.away()),
-                    g.completed(), type == 3));
+        List<G> out = new ArrayList<>();
+        for (Game g : data.seasonGames(league, season)) {
+            if (!g.bothTeamsKnown()) continue;
+            long h = g.home().teamId(), a = g.away().teamId();
+            if (cfb) {
+                h = League.cfbTeamId(h);
+                a = League.cfbTeamId(a);
             }
+            out.add(new G(g.id(), g.date(), h, a, g.neutral(), score(g.home()), score(g.away()), g.completed(), g.postseason()));
         }
-        List<G> list = new ArrayList<>(out.values());
-        list.sort(Comparator.comparing(G::date).thenComparing(G::id));
-        return list;
+        return out;
     }
 
-    private static int score(EspnClient.Side s) {
+    private static int score(FootballData.Side s) {
         try {
             return Integer.parseInt(s.score().trim());
         } catch (NumberFormatException e) {
@@ -309,7 +283,7 @@ public class PlayoffOddsService {
 
     /** Expected value and chances for every team, or an empty map if no game data is loaded yet. */
     public Map<Long, TeamOdds> compute(List<NflTeam> allTeams, PlayoffSettings s) {
-        ModelData d = data;
+        ModelData d = model;
         if (d == null) return Map.of();
         long[] pay = { s.getPayoutPlayoffs(), s.getPayoutWildCard(), s.getPayoutDivisional(),
             s.getPayoutConference(), s.getPayoutSuperBowl() };
