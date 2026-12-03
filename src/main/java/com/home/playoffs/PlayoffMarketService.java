@@ -26,6 +26,8 @@ import com.home.playoffs.PlayoffViews.BookLevel;
 import com.home.playoffs.PlayoffViews.Fill;
 import com.home.playoffs.PlayoffViews.LeaderRow;
 import com.home.playoffs.PlayoffViews.MarketView;
+import com.home.playoffs.PlayoffViews.OptionQuote;
+import com.home.playoffs.PlayoffViews.OptionRow;
 import com.home.playoffs.PlayoffViews.OrderView;
 import com.home.playoffs.PlayoffViews.PlaceResult;
 import com.home.playoffs.PlayoffViews.PortfolioView;
@@ -44,12 +46,16 @@ import com.home.playoffs.PlayoffViews.TradeView;
  * the other side (earliest first at the same price), at the resting order's
  * price. Whatever doesn't trade rests in the book until filled or cancelled.
  *
- * Points checks: nobody can ever owe more than they have. With M = the most a
- * share can pay (a champion's total), a player must always keep free
- *   - M per share they are short (the worst case at payout), plus
- *   - price x shares for each open bid, plus
- *   - (M - price) x shares for each open offer that would go short.
- * Offers covered by shares the player already holds need nothing.
+ * Each team has one book for its shares and one for each of its options (see
+ * {@link Instrument}); books never trade with each other.
+ *
+ * Points checks: nobody can ever owe more than they have. With M = the most one
+ * unit can pay (a champion's total for a share, M - strike for a call, the
+ * strike for a put), a player must always keep free
+ *   - M per unit they are short (the worst case at payout), plus
+ *   - price x units for each open bid, plus
+ *   - (M - price) x units for each open offer that would go short.
+ * Offers covered by units of the same thing the player already holds need nothing.
  *
  * Every change runs under one lock and one transaction ({@link #locked}). This
  * assumes a single backend instance, which is how AgriServer runs on Railway.
@@ -122,11 +128,14 @@ public class PlayoffMarketService {
      * Place one order. With immediateOnly, whatever can't trade right away is
      * cancelled instead of resting in the book (used to take a price off the board).
      */
-    public PlaceResult placeOrder(Long playerId, Long teamId, Side side, Long price, Long quantity, boolean immediateOnly) {
+    public PlaceResult placeOrder(Long playerId, Long teamId, String instrument, Side side, Long price, Long quantity,
+                                  boolean immediateOnly) {
         if (teamId == null) throw PlayoffException.badRequest("Choose a team.");
         if (side == null) throw PlayoffException.badRequest("Choose buy or sell.");
-        if (price == null || quantity == null) throw PlayoffException.badRequest("Enter a price and a number of shares.");
-        return locked(() -> placeInLock(playerId, teamId, side, price, quantity, immediateOnly));
+        Instrument inst = Instrument.parse(instrument);
+        if (price == null || quantity == null)
+            throw PlayoffException.badRequest("Enter a price and a number of " + inst.unit(2) + ".");
+        return locked(() -> placeInLock(playerId, teamId, inst, side, price, quantity, immediateOnly, false));
     }
 
     /**
@@ -134,27 +143,35 @@ public class PlayoffMarketService {
      * one transaction: if either is rejected, neither is placed. The bid is
      * placed first, so the offer's points check already counts it.
      */
-    public QuoteResult placeQuote(Long playerId, Long teamId, Long bidPrice, Long bidQuantity,
+    public QuoteResult placeQuote(Long playerId, Long teamId, String instrument, Long bidPrice, Long bidQuantity,
                                   Long offerPrice, Long offerQuantity) {
         if (teamId == null) throw PlayoffException.badRequest("Choose a team.");
+        Instrument inst = Instrument.parse(instrument);
+        String units = inst.unit(2);
         boolean hasBid = bidPrice != null || bidQuantity != null;
         boolean hasOffer = offerPrice != null || offerQuantity != null;
         if (!hasBid && !hasOffer) throw PlayoffException.badRequest("Enter a bid, an offer, or both.");
         if (hasBid && (bidPrice == null || bidQuantity == null))
-            throw PlayoffException.badRequest("Enter both a price and a number of shares for your bid.");
+            throw PlayoffException.badRequest("Enter both a price and a number of " + units + " for your bid.");
         if (hasOffer && (offerPrice == null || offerQuantity == null))
-            throw PlayoffException.badRequest("Enter both a price and a number of shares for your offer.");
+            throw PlayoffException.badRequest("Enter both a price and a number of " + units + " for your offer.");
         if (hasBid && hasOffer && bidPrice >= offerPrice)
             throw PlayoffException.badRequest("Your bid has to be lower than your offer.");
 
         return locked(() -> new QuoteResult(
-            hasBid ? placeInLock(playerId, teamId, Side.BUY, bidPrice, bidQuantity, false) : null,
-            hasOffer ? placeInLock(playerId, teamId, Side.SELL, offerPrice, offerQuantity, false) : null));
+            hasBid ? placeInLock(playerId, teamId, inst, Side.BUY, bidPrice, bidQuantity, false, false) : null,
+            hasOffer ? placeInLock(playerId, teamId, inst, Side.SELL, offerPrice, offerQuantity, false, false) : null));
     }
 
-    /** Validate, check points, save and match one order. Must run inside {@link #locked}. */
-    PlaceResult placeInLock(Long playerId, Long teamId, Side side, long price, long quantity,
-                                    boolean immediateOnly) {
+    /**
+     * Validate, check points, save and match one order. Must run inside {@link #locked}.
+     *
+     * With budgetChecked, the caller (the House, placing many quotes at once) has
+     * already made sure it can afford the order, so its own points check is skipped
+     * here; everyone it trades with is still checked.
+     */
+    PlaceResult placeInLock(Long playerId, Long teamId, Instrument inst, Side side, long price, long quantity,
+                            boolean immediateOnly, boolean budgetChecked) {
         PlayoffSettings s = settings.get();
         if (!Boolean.TRUE.equals(s.getTradingOpen()))
             throw PlayoffException.badRequest("Trading is closed right now.");
@@ -164,13 +181,16 @@ public class PlayoffMarketService {
             throw PlayoffException.badRequest("Trading in the " + team.getShortName()
                 + " has ended. Each share paid " + team.getSettledValue() + " points.");
         long max = settings.maxValue(s);
+        long cap = inst.cap(max);
+        if (inst.isOption() && cap < 1)
+            throw PlayoffException.badRequest("The " + inst.label() + " can never pay anything, so it doesn't trade.");
         String what = side == Side.BUY ? "Bid" : "Offer";
-        if (price < 1 || price > max)
-            throw PlayoffException.badRequest(what + " price must be between 1 and " + max + ".");
+        if (price < 1 || price > cap)
+            throw PlayoffException.badRequest(what + " price must be between 1 and " + cap + ".");
         if (quantity < 1 || quantity > MAX_ORDER_QUANTITY)
-            throw PlayoffException.badRequest(what + " shares must be between 1 and " + MAX_ORDER_QUANTITY + ".");
+            throw PlayoffException.badRequest(what + " " + inst.unit(2) + " must be between 1 and " + MAX_ORDER_QUANTITY + ".");
 
-        for (PlayoffOrder mine : orders.findByPlayerIdAndTeamIdAndStatus(playerId, teamId, Status.OPEN)) {
+        for (PlayoffOrder mine : orders.findByPlayerIdAndTeamIdAndInstrumentAndStatus(playerId, teamId, inst.code(), Status.OPEN)) {
             if (mine.getSide() != side && crosses(side, price, mine.getPrice())) {
                 throw PlayoffException.badRequest("Your " + what.toLowerCase() + " at " + price
                     + " would trade with your own " + (side == Side.BUY ? "offer" : "bid") + " at "
@@ -183,6 +203,7 @@ public class PlayoffMarketService {
         PlayoffOrder order = new PlayoffOrder();
         order.setPlayerId(playerId);
         order.setTeamId(teamId);
+        order.setInstrument(inst.code());
         order.setSide(side);
         order.setPrice(price);
         order.setQuantity(quantity);
@@ -191,7 +212,7 @@ public class PlayoffMarketService {
         order.setCreatedAt(now);
         order.setUpdatedAt(now);
 
-        long shortfall = committed(playerId, max, order) - account.getCash();
+        long shortfall = budgetChecked ? 0 : committed(playerId, max, order) - account.getCash();
         if (shortfall > 0) {
             throw PlayoffException.badRequest("Not enough points. Your " + what.toLowerCase() + " needs "
                 + shortfall + " more points than you have available.");
@@ -208,7 +229,7 @@ public class PlayoffMarketService {
 
         // Safety net: the checks above should make this impossible. If it ever
         // trips, the whole request rolls back rather than leaving anyone owing points.
-        counterparties.add(playerId);
+        if (!budgetChecked) counterparties.add(playerId);
         for (Long id : counterparties) {
             if (committed(id, max, null) > cashOf(id, s)) {
                 throw new IllegalStateException("Playoffs points check failed for player " + id);
@@ -237,7 +258,7 @@ public class PlayoffMarketService {
 
     private List<Fill> match(PlayoffOrder incoming, PlayoffSettings s, Set<Long> counterparties) {
         boolean buying = incoming.getSide() == Side.BUY;
-        List<PlayoffOrder> book = orders.findByTeamIdAndStatus(incoming.getTeamId(), Status.OPEN).stream()
+        List<PlayoffOrder> book = orders.findByTeamIdAndInstrumentAndStatus(incoming.getTeamId(), incoming.getInstrument(), Status.OPEN).stream()
             .filter(o -> o.getSide() != incoming.getSide())
             .filter(o -> !o.getPlayerId().equals(incoming.getPlayerId()))
             .sorted(buying ? ASKS : BIDS)
@@ -254,12 +275,13 @@ public class PlayoffMarketService {
             Long buyer = buying ? incoming.getPlayerId() : resting.getPlayerId();
             Long seller = buying ? resting.getPlayerId() : incoming.getPlayerId();
 
-            moveShares(buyer, seller, incoming.getTeamId(), price, qty, s);
+            moveShares(buyer, seller, incoming.getTeamId(), incoming.getInstrument(), price, qty, s);
             reduce(resting, qty, now);
             reduce(incoming, qty, now);
 
             PlayoffTrade t = new PlayoffTrade();
             t.setTeamId(incoming.getTeamId());
+            t.setInstrument(incoming.getInstrument());
             t.setBuyerId(buyer);
             t.setSellerId(seller);
             t.setPrice(price);
@@ -281,22 +303,24 @@ public class PlayoffMarketService {
         orders.save(o);
     }
 
-    private void moveShares(Long buyerId, Long sellerId, Long teamId, long price, long qty, PlayoffSettings s) {
+    private void moveShares(Long buyerId, Long sellerId, Long teamId, String instrument, long price, long qty,
+                            PlayoffSettings s) {
         PlayoffAccount buyer = accountForUpdate(buyerId, s);
         PlayoffAccount seller = accountForUpdate(sellerId, s);
         buyer.setCash(buyer.getCash() - price * qty);
         seller.setCash(seller.getCash() + price * qty);
         accounts.save(buyer);
         accounts.save(seller);
-        adjustPosition(buyerId, teamId, qty);
-        adjustPosition(sellerId, teamId, -qty);
+        adjustPosition(buyerId, teamId, instrument, qty);
+        adjustPosition(sellerId, teamId, instrument, -qty);
     }
 
-    private void adjustPosition(Long playerId, Long teamId, long delta) {
-        PlayoffPosition p = positions.findByPlayerIdAndTeamId(playerId, teamId).orElseGet(() -> {
+    private void adjustPosition(Long playerId, Long teamId, String instrument, long delta) {
+        PlayoffPosition p = positions.findByPlayerIdAndTeamIdAndInstrument(playerId, teamId, instrument).orElseGet(() -> {
             PlayoffPosition fresh = new PlayoffPosition();
             fresh.setPlayerId(playerId);
             fresh.setTeamId(teamId);
+            fresh.setInstrument(instrument);
             fresh.setQuantity(0L);
             return fresh;
         });
@@ -314,24 +338,44 @@ public class PlayoffMarketService {
         long total() { return reservedForShorts + heldForOrders; }
     }
 
+    /** Key for one book: a team's shares or one of its options. */
+    static String bookKey(Long teamId, String instrument) {
+        return teamId + ":" + (instrument == null ? Instrument.SHARES_CODE : instrument);
+    }
+
+    private static String capKey(String bookKey) {
+        return bookKey.substring(bookKey.indexOf(':') + 1);
+    }
+
     /** Points the player must keep free, optionally counting an order not yet saved. */
     private long committed(Long playerId, long max, PlayoffOrder extra) {
         return commitments(playerId, max, extra).total();
     }
 
+    /** Points one order needs held for it on its own, ignoring anything already held that could cover it. */
+    static long standaloneNeed(Instrument inst, Side side, long price, long quantity, long max) {
+        return side == Side.BUY ? price * quantity : (inst.cap(max) - price) * quantity;
+    }
+
     private Commitments commitments(Long playerId, long max, PlayoffOrder extra) {
-        Map<Long, Long> held = new HashMap<>();
-        for (PlayoffPosition p : positions.findByPlayerId(playerId)) held.put(p.getTeamId(), p.getQuantity());
+        Map<String, Long> held = new HashMap<>();
+        for (PlayoffPosition p : positions.findByPlayerId(playerId))
+            held.put(bookKey(p.getTeamId(), p.getInstrument()), p.getQuantity());
 
         List<PlayoffOrder> open = new ArrayList<>(orders.findByPlayerIdAndStatus(playerId, Status.OPEN));
         if (extra != null) open.add(extra);
 
         long reserved = 0;
-        for (long q : held.values()) if (q < 0) reserved += max * -q;
+        for (Map.Entry<String, Long> e : held.entrySet()) {
+            long q = e.getValue();
+            if (q < 0) reserved += Instrument.parse(capKey(e.getKey())).cap(max) * -q;
+        }
 
         long forOrders = 0;
-        Map<Long, List<PlayoffOrder>> byTeam = open.stream().collect(Collectors.groupingBy(PlayoffOrder::getTeamId));
-        for (Map.Entry<Long, List<PlayoffOrder>> e : byTeam.entrySet()) {
+        Map<String, List<PlayoffOrder>> byBook = open.stream()
+            .collect(Collectors.groupingBy(o -> bookKey(o.getTeamId(), o.getInstrument())));
+        for (Map.Entry<String, List<PlayoffOrder>> e : byBook.entrySet()) {
+            long cap = Instrument.parse(capKey(e.getKey())).cap(max);
             long covered = Math.max(0, held.getOrDefault(e.getKey(), 0L));
             List<PlayoffOrder> sells = new ArrayList<>();
             for (PlayoffOrder o : e.getValue()) {
@@ -344,7 +388,7 @@ public class PlayoffMarketService {
             for (PlayoffOrder o : sells) {
                 long c = Math.min(covered, o.getRemaining());
                 covered -= c;
-                forOrders += (max - o.getPrice()) * (o.getRemaining() - c);
+                forOrders += (cap - o.getPrice()) * (o.getRemaining() - c);
             }
         }
         return new Commitments(reserved, forOrders);
@@ -359,12 +403,28 @@ public class PlayoffMarketService {
         });
     }
 
+    /** Points a player has free for new orders right now. Must run inside {@link #locked}. */
+    long freePointsInLock(Long playerId) {
+        PlayoffSettings s = settings.get();
+        return cashOf(playerId, s) - committed(playerId, settings.maxValue(s), null);
+    }
+
     /** A player who hasn't traded yet has no account row; they count as holding the starting points. */
     private long cashOf(Long playerId, PlayoffSettings s) {
         return accounts.findById(playerId).map(PlayoffAccount::getCash).orElse(s.getStartingPoints());
     }
 
-    /** Cancel all of a player's open orders on one team. Must run inside {@link #locked}. */
+    /** Cancel a player's open orders in one book (a team's shares or one option). Must run inside {@link #locked}. */
+    void cancelOpenInLock(Long playerId, Long teamId, String instrument) {
+        LocalDateTime now = LocalDateTime.now();
+        for (PlayoffOrder o : orders.findByPlayerIdAndTeamIdAndInstrumentAndStatus(playerId, teamId, instrument, Status.OPEN)) {
+            o.setStatus(Status.CANCELLED);
+            o.setUpdatedAt(now);
+            orders.save(o);
+        }
+    }
+
+    /** Cancel all of a player's open orders on one team, shares and options. Must run inside {@link #locked}. */
     void cancelOpenInLock(Long playerId, Long teamId) {
         LocalDateTime now = LocalDateTime.now();
         for (PlayoffOrder o : orders.findByPlayerIdAndTeamIdAndStatus(playerId, teamId, Status.OPEN)) {
@@ -377,8 +437,9 @@ public class PlayoffMarketService {
     // ── Payouts ──────────────────────────────────────────────────────────
 
     /**
-     * Pay out every position in a team at {@code value} points per share, cancel
-     * its open orders, and close its market. Must be called inside {@link #locked}.
+     * Pay out every position in a team at {@code value} points per share (and
+     * each option at what that value makes it pay), cancel its open orders, and
+     * close its markets. Must be called inside {@link #locked}.
      */
     void settleInLock(NflTeam team, long value, PlayoffSettings s) {
         LocalDateTime now = LocalDateTime.now();
@@ -388,7 +449,8 @@ public class PlayoffMarketService {
             orders.save(o);
         }
         for (PlayoffPosition p : positions.findByTeamId(team.getId())) {
-            long amount = p.getQuantity() * value;
+            long per = Instrument.parse(p.getInstrument()).payoff(value);
+            long amount = p.getQuantity() * per;
             PlayoffAccount a = accountForUpdate(p.getPlayerId(), s);
             a.setCash(a.getCash() + amount);
             accounts.save(a);
@@ -396,8 +458,9 @@ public class PlayoffMarketService {
             PlayoffSettlement rec = new PlayoffSettlement();
             rec.setPlayerId(p.getPlayerId());
             rec.setTeamId(team.getId());
+            rec.setInstrument(p.getInstrument());
             rec.setQuantity(p.getQuantity());
-            rec.setValuePerShare(value);
+            rec.setValuePerShare(per);
             rec.setAmount(amount);
             rec.setCreatedAt(now);
             settlements.save(rec);
@@ -412,16 +475,35 @@ public class PlayoffMarketService {
 
     // ── Views ────────────────────────────────────────────────────────────
 
+    static long[] payouts(PlayoffSettings s) {
+        return new long[] { s.getPayoutPlayoffs(), s.getPayoutWildCard(), s.getPayoutDivisional(),
+            s.getPayoutConference(), s.getPayoutSuperBowl() };
+    }
+
+    /** Fair value of one unit of an option (or a share) by our model, or null if the model hasn't loaded. */
+    Long fairValue(NflTeam t, Instrument inst, PlayoffOddsService.TeamOdds o, PlayoffSettings s) {
+        if (t.isSettled()) return inst.payoff(t.getSettledValue());
+        if (o == null) return null;
+        if (inst.isShares()) return o.expectedValue();
+        long lo = settings.earned(t, s);
+        long[] range = inst.range(lo, Math.max(lo, settings.maxPossible(t, s)));
+        long v = Math.round(inst.fairValue(o.chances(), payouts(s)));
+        return Math.max(range[0], Math.min(range[1], v));
+    }
+
     /** Everything a view needs about the whole market, loaded once. */
     private final class Snapshot {
         final PlayoffSettings s;
         final long max;
         final List<NflTeam> teamList;
         final Map<Long, NflTeam> teamsById;
-        final Map<Long, List<PlayoffOrder>> openByTeam;
-        final Map<Long, Long> lastPrice;
+        /** Open orders by book (see {@link #bookKey}). */
+        final Map<String, List<PlayoffOrder>> openByBook;
+        /** Last trade price by book. */
+        final Map<String, Long> lastPrice;
+        /** Share marks by team. */
         final Map<Long, Long> marks = new HashMap<>();
-        /** Expected values from the betting odds; empty if none are loaded. */
+        /** Expected values from our model; empty if it hasn't loaded. */
         final Map<Long, PlayoffOddsService.TeamOdds> odds;
         /** The player looking, so rows can say which best prices are their own. Null on the commissioner page. */
         Long viewer;
@@ -432,60 +514,89 @@ public class PlayoffMarketService {
             this.teamList = teams.findAll().stream().sorted(TEAM_ORDER).toList();
             this.odds = oddsService.compute(teamList, s);
             this.teamsById = teamList.stream().collect(Collectors.toMap(NflTeam::getId, t -> t));
-            this.openByTeam = orders.findByStatus(Status.OPEN).stream()
-                .collect(Collectors.groupingBy(PlayoffOrder::getTeamId));
-            this.lastPrice = trades.findLatestPerTeam().stream()
-                .collect(Collectors.toMap(PlayoffTrade::getTeamId, PlayoffTrade::getPrice, (a, b) -> b));
-            for (NflTeam t : teamList) marks.put(t.getId(), markFor(t));
+            this.openByBook = orders.findByStatus(Status.OPEN).stream()
+                .collect(Collectors.groupingBy(o -> bookKey(o.getTeamId(), o.getInstrument())));
+            this.lastPrice = trades.findLatestPerBook().stream()
+                .collect(Collectors.toMap(x -> bookKey(x.getTeamId(), x.getInstrument()), PlayoffTrade::getPrice, (a, b) -> b));
+            for (NflTeam t : teamList) marks.put(t.getId(), markFor(t, Instrument.SHARES));
         }
 
-        Long best(Long teamId, Side side) {
-            return openByTeam.getOrDefault(teamId, List.of()).stream()
+        List<PlayoffOrder> open(Long teamId, Instrument inst) {
+            return openByBook.getOrDefault(bookKey(teamId, inst.code()), List.of());
+        }
+
+        Long best(Long teamId, Instrument inst, Side side) {
+            return open(teamId, inst).stream()
                 .filter(o -> o.getSide() == side)
                 .map(PlayoffOrder::getPrice)
                 .reduce((a, b) -> side == Side.BUY ? Math.max(a, b) : Math.min(a, b))
                 .orElse(null);
         }
 
-        Long quantityAt(Long teamId, Side side, Long price) {
+        Long quantityAt(Long teamId, Instrument inst, Side side, Long price) {
             if (price == null) return null;
-            return openByTeam.getOrDefault(teamId, List.of()).stream()
+            return open(teamId, inst).stream()
                 .filter(o -> o.getSide() == side && o.getPrice() == price)
                 .mapToLong(PlayoffOrder::getRemaining).sum();
         }
 
-        /**
-         * Current value of one share for estimates: the last trade, else the midpoint
-         * of the best bid and offer, else what's already earned; always kept between
-         * what's earned and the most the team can still pay.
-         */
-        private long markFor(NflTeam t) {
-            if (t.isSettled()) return t.getSettledValue();
+        /** The least and most one unit can still pay. */
+        long[] range(NflTeam t, Instrument inst) {
+            if (t.isSettled()) {
+                long v = inst.payoff(t.getSettledValue());
+                return new long[] { v, v };
+            }
             long lo = settings.earned(t, s);
             long hi = Math.max(lo, settings.maxPossible(t, s));
-            Long last = lastPrice.get(t.getId());
+            return inst.range(lo, hi);
+        }
+
+        /**
+         * Current value of one unit for estimates: the last trade, else the midpoint
+         * of the best bid and offer, else (for options) our model's fair value, else
+         * the least it can pay; always kept between the least and most it can still pay.
+         */
+        long markFor(NflTeam t, Instrument inst) {
+            long[] r = range(t, inst);
+            if (t.isSettled()) return r[0];
+            Long last = lastPrice.get(bookKey(t.getId(), inst.code()));
             long m;
             if (last != null) {
                 m = last;
             } else {
-                Long bid = best(t.getId(), Side.BUY);
-                Long ask = best(t.getId(), Side.SELL);
-                m = (bid != null && ask != null) ? (bid + ask) / 2 : lo;
+                Long bid = best(t.getId(), inst, Side.BUY);
+                Long ask = best(t.getId(), inst, Side.SELL);
+                if (bid != null && ask != null) {
+                    m = (bid + ask) / 2;
+                } else if (inst.isOption()) {
+                    Long fair = fairValue(t, inst, odds.get(t.getId()), s);
+                    m = fair == null ? r[0] : fair;
+                } else {
+                    m = r[0];
+                }
             }
-            return Math.max(lo, Math.min(hi, m));
+            return Math.max(r[0], Math.min(r[1], m));
         }
 
-        /** Shares of the viewer's own orders at this price. */
-        long mineAt(Long teamId, Side side, Long price) {
+        long markOf(Long teamId, String instrument) {
+            Instrument inst = Instrument.parse(instrument);
+            if (inst.isShares()) return marks.getOrDefault(teamId, 0L);
+            NflTeam t = teamsById.get(teamId);
+            return t == null ? 0 : markFor(t, inst);
+        }
+
+        /** Units of the viewer's own orders at this price. */
+        long mineAt(Long teamId, Instrument inst, Side side, Long price) {
             if (price == null || viewer == null) return 0;
-            return openByTeam.getOrDefault(teamId, List.of()).stream()
+            return open(teamId, inst).stream()
                 .filter(o -> o.getSide() == side && o.getPrice() == price && o.getPlayerId().equals(viewer))
                 .mapToLong(PlayoffOrder::getRemaining).sum();
         }
 
         TeamRow row(NflTeam t, long myPosition) {
-            Long bid = best(t.getId(), Side.BUY);
-            Long ask = best(t.getId(), Side.SELL);
+            Instrument sh = Instrument.SHARES;
+            Long bid = best(t.getId(), sh, Side.BUY);
+            Long ask = best(t.getId(), sh, Side.SELL);
             PlayoffOddsService.TeamOdds o = odds.get(t.getId());
             double[] c = o == null ? null : o.chances();
             return new TeamRow(
@@ -493,15 +604,40 @@ public class PlayoffMarketService {
                 t.record(), t.getPlayoffSeed(), status(t),
                 t.madePlayoffs(), t.wonWildCard(), t.wonDivisional(), t.wonConference(), t.wonSuperBowl(),
                 settings.earned(t, s), settings.maxPossible(t, s),
-                bid, quantityAt(t.getId(), Side.BUY, bid),
-                ask, quantityAt(t.getId(), Side.SELL, ask),
-                lastPrice.get(t.getId()), marks.get(t.getId()),
+                bid, quantityAt(t.getId(), sh, Side.BUY, bid),
+                ask, quantityAt(t.getId(), sh, Side.SELL, ask),
+                lastPrice.get(bookKey(t.getId(), sh.code())), marks.get(t.getId()),
                 myPosition, t.getSettledValue(),
                 o == null ? null : o.expectedValue(),
                 c == null ? null : c[0], c == null ? null : c[1], c == null ? null : c[2],
                 c == null ? null : c[3], c == null ? null : c[4],
-                mineAt(t.getId(), Side.BUY, bid), mineAt(t.getId(), Side.SELL, ask),
+                mineAt(t.getId(), sh, Side.BUY, bid), mineAt(t.getId(), sh, Side.SELL, ask),
                 t.getLeague());
+        }
+
+        OptionQuote option(NflTeam t, Instrument inst, long myPosition) {
+            Long bid = best(t.getId(), inst, Side.BUY);
+            Long ask = best(t.getId(), inst, Side.SELL);
+            long[] r = range(t, inst);
+            return new OptionQuote(inst.code(), inst.label(), inst.kind().name(), inst.strike(),
+                bid, quantityAt(t.getId(), inst, Side.BUY, bid),
+                ask, quantityAt(t.getId(), inst, Side.SELL, ask),
+                lastPrice.get(bookKey(t.getId(), inst.code())),
+                fairValue(t, inst, odds.get(t.getId()), s),
+                r[0], r[1], inst.cap(max), myPosition,
+                mineAt(t.getId(), inst, Side.BUY, bid), mineAt(t.getId(), inst, Side.SELL, ask));
+        }
+
+        /** The team's option chain, one row per strike. mine: the viewer's positions by book. */
+        List<OptionRow> chain(NflTeam t, Map<String, Long> mine) {
+            List<OptionRow> rows = new ArrayList<>();
+            for (long k : Instrument.strikes(max)) {
+                Instrument call = Instrument.call(k), put = Instrument.put(k);
+                rows.add(new OptionRow(k,
+                    option(t, call, mine.getOrDefault(bookKey(t.getId(), call.code()), 0L)),
+                    option(t, put, mine.getOrDefault(bookKey(t.getId(), put.code()), 0L))));
+            }
+            return rows;
         }
 
         AccountView account(Long playerId) {
@@ -509,7 +645,7 @@ public class PlayoffMarketService {
             Commitments c = commitments(playerId, max, null);
             long positionsValue = 0;
             for (PlayoffPosition p : positions.findByPlayerId(playerId)) {
-                positionsValue += p.getQuantity() * marks.getOrDefault(p.getTeamId(), 0L);
+                positionsValue += p.getQuantity() * markOf(p.getTeamId(), p.getInstrument());
             }
             return new AccountView(cash, c.reservedForShorts(), c.heldForOrders(),
                 cash - c.total(), cash + positionsValue);
@@ -517,8 +653,10 @@ public class PlayoffMarketService {
 
         OrderView order(PlayoffOrder o) {
             NflTeam t = teamsById.get(o.getTeamId());
+            Instrument inst = Instrument.parse(o.getInstrument());
             return new OrderView(o.getId(), o.getTeamId(),
                 t == null ? "" : t.getAbbreviation(), t == null ? "" : t.getDisplayName(),
+                inst.code(), inst.label(),
                 o.getSide().name(), o.getPrice(), o.getQuantity(), o.getRemaining(),
                 o.getStatus().name(), instant(o.getCreatedAt()));
         }
@@ -550,9 +688,17 @@ public class PlayoffMarketService {
         return t == null ? null : t.atZone(ZoneId.systemDefault()).toInstant();
     }
 
-    private Map<Long, Long> myPositions(Long playerId) {
+    /** The player's shares by team. */
+    private Map<Long, Long> myShares(Long playerId) {
         return positions.findByPlayerId(playerId).stream()
+            .filter(p -> Instrument.SHARES_CODE.equals(p.getInstrument()))
             .collect(Collectors.toMap(PlayoffPosition::getTeamId, PlayoffPosition::getQuantity));
+    }
+
+    /** The player's positions by book (shares and options). */
+    private Map<String, Long> myBooks(Long playerId) {
+        return positions.findByPlayerId(playerId).stream()
+            .collect(Collectors.toMap(p -> bookKey(p.getTeamId(), p.getInstrument()), PlayoffPosition::getQuantity));
     }
 
     public MarketView marketView(Long playerId) {
@@ -561,7 +707,7 @@ public class PlayoffMarketService {
         return readTx.execute(status -> {
             Snapshot snap = new Snapshot(s);
             snap.viewer = playerId;
-            Map<Long, Long> mine = myPositions(playerId);
+            Map<Long, Long> mine = myShares(playerId);
             List<TeamRow> rows = snap.teamList.stream()
                 .map(t -> snap.row(t, mine.getOrDefault(t.getId(), 0L)))
                 .toList();
@@ -569,7 +715,8 @@ public class PlayoffMarketService {
         });
     }
 
-    public TeamView teamView(Long playerId, Long teamId) {
+    public TeamView teamView(Long playerId, Long teamId, String instrument) {
+        Instrument inst = Instrument.parse(instrument);
         oddsService.ensureLoaded();
         PlayoffSettings s = settings.get();
         return readTx.execute(status -> {
@@ -577,20 +724,23 @@ public class PlayoffMarketService {
             snap.viewer = playerId;
             NflTeam t = snap.teamsById.get(teamId);
             if (t == null) throw PlayoffException.notFound("No such team.");
-            long myPosition = myPositions(playerId).getOrDefault(teamId, 0L);
-            List<PlayoffOrder> open = snap.openByTeam.getOrDefault(teamId, List.of());
-            List<BookLevel> bids = levels(open, Side.BUY);
-            List<BookLevel> asks = levels(open, Side.SELL);
-            List<TradeView> recent = trades.findTop25ByTeamIdOrderByIdDesc(teamId).stream()
+            Map<String, Long> mine = myBooks(playerId);
+            long myShares = mine.getOrDefault(bookKey(teamId, Instrument.SHARES_CODE), 0L);
+            List<PlayoffOrder> book = snap.open(teamId, inst);
+            List<BookLevel> bids = levels(book, Side.BUY);
+            List<BookLevel> asks = levels(book, Side.SELL);
+            List<TradeView> recent = trades.findTop25ByTeamIdAndInstrumentOrderByIdDesc(teamId, inst.code()).stream()
                 .map(x -> new TradeView(x.getPrice(), x.getQuantity(), instant(x.getCreatedAt())))
                 .toList();
-            List<OrderView> mine = open.stream()
-                .filter(o -> o.getPlayerId().equals(playerId))
-                .sorted(Comparator.comparing(PlayoffOrder::getSide).thenComparing(PlayoffOrder::getPrice, Comparator.reverseOrder()))
+            List<OrderView> myOrders = orders.findByPlayerIdAndTeamIdAndStatus(playerId, teamId, Status.OPEN).stream()
+                .sorted(Comparator.comparing((PlayoffOrder o) -> Instrument.parse(o.getInstrument()).kind())
+                    .thenComparing(o -> Instrument.parse(o.getInstrument()).strike())
+                    .thenComparing(PlayoffOrder::getSide)
+                    .thenComparing(PlayoffOrder::getPrice, Comparator.reverseOrder()))
                 .map(snap::order)
                 .toList();
-            return new TeamView(snap.row(t, myPosition), rules(s), snap.account(playerId), oddsService.info(),
-                bids, asks, recent, mine);
+            return new TeamView(snap.row(t, myShares), rules(s), snap.account(playerId), oddsService.info(),
+                inst.code(), inst.label(), bids, asks, recent, myOrders, snap.chain(t, mine));
         });
     }
 
@@ -616,12 +766,17 @@ public class PlayoffMarketService {
         return readTx.execute(status -> {
             Snapshot snap = new Snapshot(s);
             snap.viewer = playerId;
+            Map<Long, Long> shares = myShares(playerId);
             List<PositionView> held = positions.findByPlayerId(playerId).stream()
                 .filter(p -> snap.teamsById.containsKey(p.getTeamId()))
                 .map(p -> {
                     NflTeam t = snap.teamsById.get(p.getTeamId());
-                    long mark = snap.marks.getOrDefault(t.getId(), 0L);
-                    return new PositionView(snap.row(t, p.getQuantity()), p.getQuantity(), mark, p.getQuantity() * mark);
+                    Instrument inst = Instrument.parse(p.getInstrument());
+                    long mark = snap.markOf(t.getId(), p.getInstrument());
+                    long[] r = snap.range(t, inst);
+                    return new PositionView(snap.row(t, shares.getOrDefault(t.getId(), 0L)), inst.code(), inst.label(),
+                        p.getQuantity(), mark, p.getQuantity() * mark,
+                        fairValue(t, inst, snap.odds.get(t.getId()), s), r[0], r[1]);
                 })
                 .sorted(Comparator.comparingLong((PositionView v) -> Math.abs(v.value())).reversed())
                 .toList();
@@ -633,7 +788,7 @@ public class PlayoffMarketService {
                 .map(x -> {
                     NflTeam t = snap.teamsById.get(x.getTeamId());
                     return new SettlementView(t == null ? "" : t.getAbbreviation(), t == null ? "" : t.getDisplayName(),
-                        x.getQuantity(), x.getValuePerShare(), x.getAmount(), instant(x.getCreatedAt()));
+                        Instrument.parse(x.getInstrument()).label(), x.getQuantity(), x.getValuePerShare(), x.getAmount(), instant(x.getCreatedAt()));
                 })
                 .toList();
             return new PortfolioView(snap.account(playerId), held, open, paid);
@@ -656,7 +811,7 @@ public class PlayoffMarketService {
                 .collect(Collectors.toMap(PlayoffAccount::getPlayerId, PlayoffAccount::getCash));
             Map<Long, Long> positionValue = new HashMap<>();
             for (PlayoffPosition p : positions.findAll()) {
-                positionValue.merge(p.getPlayerId(), p.getQuantity() * snap.marks.getOrDefault(p.getTeamId(), 0L), Long::sum);
+                positionValue.merge(p.getPlayerId(), p.getQuantity() * snap.markOf(p.getTeamId(), p.getInstrument()), Long::sum);
             }
             record Entry(PlayoffUser u, long points, long value) {}
             List<Entry> entries = users.findAll().stream()

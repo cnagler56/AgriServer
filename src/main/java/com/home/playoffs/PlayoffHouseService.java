@@ -3,6 +3,7 @@ package com.home.playoffs;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,8 +24,10 @@ import com.home.playoffs.PlayoffOrder.Status;
  * The House: an automatic market maker, so there's always someone to trade
  * with even when few players are online.
  *
- * For every open team with an expected value (from the betting odds), it keeps
- * a bid below and an offer above that value, each for a random number of shares.
+ * For every open team with an expected value (from our model), it keeps a bid
+ * below and an offer above that value, each for a random number of shares. It
+ * does the same for each of the team's options whose payout is still in real
+ * doubt, around the option's fair value from the same model.
  * Its prices lean against what it already holds (long: lower both prices so it
  * sells more and buys less), and once it holds the position limit in a team it
  * only quotes the side that unwinds it. It trades under the same rules and
@@ -44,6 +47,8 @@ public class PlayoffHouseService {
     private static final long MIN_GAP_MS = 30_000;
     /** Never quote tighter than this many points either side of value. */
     private static final long MIN_HALF_SPREAD = 5;
+    /** Options within this many points of the least or most they can pay aren't quoted. */
+    private static final long MIN_OPTION_EDGE = 20;
 
     private static final Logger log = LoggerFactory.getLogger(PlayoffHouseService.class);
 
@@ -121,61 +126,118 @@ public class PlayoffHouseService {
         return u != null && HOUSE_EMAIL.equals(u.getEmail());
     }
 
+    /** Quote settings for one pass, plus the points the House still has free to quote with. */
+    private static final class Pass {
+        final Long houseId;
+        final long spreadPct, minShares, maxShares, maxPos;
+        long budget;
+
+        Pass(Long houseId, PlayoffSettings s, long budget) {
+            this.houseId = houseId;
+            this.spreadPct = Math.max(1, s.getHouseSpreadPercent());
+            this.minShares = Math.max(1, s.getHouseMinShares());
+            this.maxShares = Math.max(minShares, s.getHouseMaxShares());
+            this.maxPos = Math.max(1, s.getHouseMaxPosition());
+            this.budget = budget;
+        }
+    }
+
     private int requoteAll(PlayoffSettings s, Long houseId) {
         List<NflTeam> all = teams.findAll();
         Map<Long, PlayoffOddsService.TeamOdds> value = odds.compute(all, s);
-        Map<Long, List<PlayoffOrder>> mine = orders.findByPlayerIdAndStatus(houseId, Status.OPEN).stream()
-            .collect(Collectors.groupingBy(PlayoffOrder::getTeamId));
-        Map<Long, Long> held = new HashMap<>();
-        for (PlayoffPosition p : positions.findByPlayerId(houseId)) held.put(p.getTeamId(), p.getQuantity());
+        Map<String, List<PlayoffOrder>> mine = orders.findByPlayerIdAndStatus(houseId, Status.OPEN).stream()
+            .collect(Collectors.groupingBy(o -> PlayoffMarketService.bookKey(o.getTeamId(), o.getInstrument())));
+        Map<String, Long> held = new HashMap<>();
+        for (PlayoffPosition p : positions.findByPlayerId(houseId))
+            held.put(PlayoffMarketService.bookKey(p.getTeamId(), p.getInstrument()), p.getQuantity());
 
-        long spreadPct = Math.max(1, s.getHouseSpreadPercent());
-        long minShares = Math.max(1, s.getHouseMinShares());
-        long maxShares = Math.max(minShares, s.getHouseMaxShares());
-        long maxPos = Math.max(1, s.getHouseMaxPosition());
+        // Checked once per pass rather than on every quote: each new quote is charged
+        // the most it could ever need, so the House can't overspend, and cancelled
+        // quotes only free more points for the next pass.
+        Pass pass = new Pass(houseId, s, market.freePointsInLock(houseId));
+        long max = settings.maxValue(s);
+        List<Long> strikes = Instrument.strikes(max);
 
         int requoted = 0;
         for (NflTeam t : all) {
             if (t.isSettled()) continue;
             PlayoffOddsService.TeamOdds o = value.get(t.getId());
-            List<PlayoffOrder> current = mine.getOrDefault(t.getId(), List.of());
-            if (o == null) {
-                // No expected value (e.g. no odds for this team): don't guess, pull any old quotes.
-                if (!current.isEmpty()) market.cancelOpenInLock(houseId, t.getId());
-                continue;
-            }
-            long hi = settings.maxPossible(t, s);
             long lo = settings.earned(t, s);
-            long fair = o.expectedValue();
-            long q = held.getOrDefault(t.getId(), 0L);
+            long hi = Math.max(lo, settings.maxPossible(t, s));
 
-            long half = Math.max(MIN_HALF_SPREAD, Math.round(fair * spreadPct / 200.0));
-            // Lean against inventory: holding a lot pushes both prices down (sell more, buy less).
-            long skew = Math.round(half * Math.max(-1.0, Math.min(1.0, (double) q / maxPos)));
-            long bid = Math.max(Math.max(1, lo), fair - half - skew);
-            long ask = Math.min(hi, fair + half - skew);
-            boolean wantBid = q < maxPos && bid < hi && bid >= 1;
-            boolean wantAsk = q > -maxPos && ask > Math.max(bid, lo) && ask >= 1;
-            if (wantBid && wantAsk && bid >= ask) wantBid = false;
-
-            PlayoffOrder curBid = current.stream().filter(x -> x.getSide() == Side.BUY).findFirst().orElse(null);
-            PlayoffOrder curAsk = current.stream().filter(x -> x.getSide() == Side.SELL).findFirst().orElse(null);
-            long tolerance = Math.max(1, half / 4);
-            boolean bidOk = wantBid ? curBid != null && Math.abs(curBid.getPrice() - bid) <= tolerance : curBid == null;
-            boolean askOk = wantAsk ? curAsk != null && Math.abs(curAsk.getPrice() - ask) <= tolerance : curAsk == null;
-            if (bidOk && askOk && current.size() <= 2) continue;
-
-            market.cancelOpenInLock(houseId, t.getId());
-            try {
-                if (wantBid) market.placeInLock(houseId, t.getId(), Side.BUY, bid, size(minShares, maxShares), false);
-                if (wantAsk) market.placeInLock(houseId, t.getId(), Side.SELL, ask, size(minShares, maxShares), false);
-                requoted++;
-            } catch (PlayoffException e) {
-                // e.g. the House is out of points for this quote: skip the team this round.
-                log.info("[PLAYOFFS] House skipped {}: {}", t.getAbbreviation(), e.getMessage());
+            List<Instrument> books = new ArrayList<>();
+            books.add(Instrument.SHARES);
+            for (long k : strikes) {
+                books.add(Instrument.call(k));
+                books.add(Instrument.put(k));
+            }
+            for (Instrument inst : books) {
+                String key = PlayoffMarketService.bookKey(t.getId(), inst.code());
+                List<PlayoffOrder> current = mine.getOrDefault(key, List.of());
+                Long fair = o == null ? null : market.fairValue(t, inst, o, s);
+                long[] r = inst.range(lo, hi);
+                if (fair == null || !worthQuoting(inst, fair, r)) {
+                    // No value to quote around (or nothing left to trade on): don't guess, pull any old quotes.
+                    if (!current.isEmpty()) market.cancelOpenInLock(houseId, t.getId(), inst.code());
+                    continue;
+                }
+                if (quoteBook(pass, t, inst, fair, r[0], r[1], held.getOrDefault(key, 0L), current, max)) requoted++;
             }
         }
         return requoted;
+    }
+
+    /**
+     * Shares are always quoted. An option is quoted only while its payout is
+     * still in real doubt: not when it's almost sure to pay nothing, or almost
+     * sure to pay the most it still can.
+     */
+    private static boolean worthQuoting(Instrument inst, long fair, long[] range) {
+        if (inst.isShares()) return true;
+        if (range[1] <= range[0]) return false;
+        long edge = Math.max(MIN_OPTION_EDGE, (range[1] - range[0]) / 100);
+        return fair - range[0] >= edge && range[1] - fair >= edge;
+    }
+
+    /** Put a bid and an offer around fair value in one book. Returns whether it placed new quotes. */
+    private boolean quoteBook(Pass p, NflTeam t, Instrument inst, long fair, long lo, long hi, long q,
+                              List<PlayoffOrder> current, long max) {
+        long half = Math.max(MIN_HALF_SPREAD, Math.round(fair * p.spreadPct / 200.0));
+        // Lean against inventory: holding a lot pushes both prices down (sell more, buy less).
+        long skew = Math.round(half * Math.max(-1.0, Math.min(1.0, (double) q / p.maxPos)));
+        long cap = inst.cap(max);
+        long bid = Math.max(Math.max(1, lo), fair - half - skew);
+        long ask = Math.min(Math.min(hi, cap), fair + half - skew);
+        boolean wantBid = q < p.maxPos && bid < hi && bid >= 1;
+        boolean wantAsk = q > -p.maxPos && ask > Math.max(bid, lo) && ask >= 1;
+        if (wantBid && wantAsk && bid >= ask) wantBid = false;
+
+        PlayoffOrder curBid = current.stream().filter(x -> x.getSide() == Side.BUY).findFirst().orElse(null);
+        PlayoffOrder curAsk = current.stream().filter(x -> x.getSide() == Side.SELL).findFirst().orElse(null);
+        long tolerance = Math.max(1, half / 4);
+        boolean bidOk = wantBid ? curBid != null && Math.abs(curBid.getPrice() - bid) <= tolerance : curBid == null;
+        boolean askOk = wantAsk ? curAsk != null && Math.abs(curAsk.getPrice() - ask) <= tolerance : curAsk == null;
+        if (bidOk && askOk && current.size() <= 2) return false;
+
+        market.cancelOpenInLock(p.houseId, t.getId(), inst.code());
+        boolean placed = false;
+        try {
+            if (wantBid) placed |= placeWithin(p, t, inst, Side.BUY, bid, max);
+            if (wantAsk) placed |= placeWithin(p, t, inst, Side.SELL, ask, max);
+        } catch (PlayoffException e) {
+            log.info("[PLAYOFFS] House skipped {} {}: {}", t.getAbbreviation(), inst.label(), e.getMessage());
+        }
+        return placed;
+    }
+
+    /** Place one House quote if the pass's budget covers the most it could need. */
+    private boolean placeWithin(Pass p, NflTeam t, Instrument inst, Side side, long price, long max) {
+        long qty = size(p.minShares, p.maxShares);
+        long need = PlayoffMarketService.standaloneNeed(inst, side, price, qty, max);
+        if (need > p.budget) return false;
+        p.budget -= need;
+        market.placeInLock(p.houseId, t.getId(), inst, side, price, qty, false, true);
+        return true;
     }
 
     private long size(long min, long max) {

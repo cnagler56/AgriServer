@@ -88,11 +88,14 @@ public final class PlayoffViews {
 
     public record TradeView(long price, long quantity, Instant time) {}
 
+    /** instrument: "S" for shares or an option code such as "C4000"; instrumentLabel: "Shares", "4000 Call". */
     public record OrderView(
         long id,
         long teamId,
         String teamAbbreviation,
         String teamName,
+        String instrument,
+        String instrumentLabel,
         String side,
         long price,
         long quantity,
@@ -100,22 +103,62 @@ public final class PlayoffViews {
         String status,
         Instant createdAt) {}
 
+    /**
+     * One option on one team. type: CALL or PUT. low/high: the least and most one
+     * contract can still pay. fairValue: what it's worth on average by our model
+     * (null until the model has loaded). cap: the most it could ever pay.
+     */
+    public record OptionQuote(
+        String instrument,
+        String label,
+        String type,
+        long strike,
+        Long bestBid,
+        Long bestBidQuantity,
+        Long bestAsk,
+        Long bestAskQuantity,
+        Long lastPrice,
+        Long fairValue,
+        long low,
+        long high,
+        long cap,
+        long myPosition,
+        long myBestBidQuantity,
+        long myBestAskQuantity) {}
+
+    /** One strike of a team's option chain: its call and its put. */
+    public record OptionRow(long strike, OptionQuote call, OptionQuote put) {}
+
+    /**
+     * bids, asks and recentTrades are for {@code instrument} (shares unless the
+     * page asked for an option); myOrders covers the team's shares and options.
+     */
     public record TeamView(
         TeamRow team,
         RulesView rules,
         AccountView account,
         OddsInfo odds,
+        String instrument,
+        String instrumentLabel,
         List<BookLevel> bids,
         List<BookLevel> asks,
         List<TradeView> recentTrades,
-        List<OrderView> myOrders) {}
+        List<OrderView> myOrders,
+        List<OptionRow> options) {}
 
-    /** value = quantity x mark: what the position is worth at the current price (negative for shorts). */
-    public record PositionView(TeamRow team, long quantity, long mark, long value) {}
+    /**
+     * value = quantity x mark: what the position is worth at the current price (negative for shorts).
+     * team.myPosition is the player's shares in that team, whatever this position is in.
+     */
+    public record PositionView(TeamRow team, String instrument, String instrumentLabel,
+                               long quantity, long mark, long value,
+                               /* Per unit: our model's fair value (null until loaded), and the least and most it can still pay. */
+                               Long fairValue, long low, long high) {}
 
     public record SettlementView(
         String teamAbbreviation,
         String teamName,
+        String instrumentLabel,
         long quantity,
         long valuePerShare,
         long amount,
