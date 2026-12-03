@@ -137,5 +137,21 @@ public final class PlayoffViews {
     /** Result of posting a quote. A side that wasn't part of the quote is null. */
     public record QuoteResult(PlaceResult bid, PlaceResult offer) {}
 
-    public record AdminView(RulesView rules, List<TeamRow> teams) {}
+    public record AdminView(RulesView rules, List<TeamRow> teams, HouseView house) {}
+
+    /**
+     * The House (automatic market maker) settings and how it's doing, for the
+     * commissioner. points/estimatedValue are null until it has first run.
+     */
+    public record HouseView(
+        boolean enabled,
+        long spreadPercent,
+        long minShares,
+        long maxShares,
+        long maxPosition,
+        long bankroll,
+        Long points,
+        Long estimatedValue,
+        int openQuotes,
+        int teamsHeld) {}
 }

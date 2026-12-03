@@ -45,6 +45,18 @@ public class PlayoffSettings {
     @Column(length = 500)
     private String lastSyncMessage;
 
+    // ── The House: an automatic market maker (see PlayoffHouseService) ──
+    private Boolean houseEnabled;
+    /** Full width of the House's quotes around expected value, in percent (8 = bid 4% under, offer 4% over). */
+    private Long houseSpreadPercent;
+    /** Each quote is for a random number of shares in this range. */
+    private Long houseMinShares;
+    private Long houseMaxShares;
+    /** The most shares of one team the House will hold, long or short. */
+    private Long houseMaxPosition;
+    /** Points the House's account starts with. */
+    private Long houseBankroll;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
 
@@ -82,5 +94,23 @@ public class PlayoffSettings {
     public void setLastSyncAt(LocalDateTime lastSyncAt) { this.lastSyncAt = lastSyncAt; }
 
     public String getLastSyncMessage() { return lastSyncMessage; }
+
+    public Boolean getHouseEnabled() { return houseEnabled; }
+    public void setHouseEnabled(Boolean v) { this.houseEnabled = v; }
+
+    public Long getHouseSpreadPercent() { return houseSpreadPercent; }
+    public void setHouseSpreadPercent(Long v) { this.houseSpreadPercent = v; }
+
+    public Long getHouseMinShares() { return houseMinShares; }
+    public void setHouseMinShares(Long v) { this.houseMinShares = v; }
+
+    public Long getHouseMaxShares() { return houseMaxShares; }
+    public void setHouseMaxShares(Long v) { this.houseMaxShares = v; }
+
+    public Long getHouseMaxPosition() { return houseMaxPosition; }
+    public void setHouseMaxPosition(Long v) { this.houseMaxPosition = v; }
+
+    public Long getHouseBankroll() { return houseBankroll; }
+    public void setHouseBankroll(Long v) { this.houseBankroll = v; }
     public void setLastSyncMessage(String lastSyncMessage) { this.lastSyncMessage = lastSyncMessage; }
 }
