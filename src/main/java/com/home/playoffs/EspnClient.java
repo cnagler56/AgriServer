@@ -1,11 +1,8 @@
 package com.home.playoffs;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -29,13 +26,9 @@ public class EspnClient {
 
     private static final String SITE = "https://site.api.espn.com/apis/site/v2/sports/football/nfl";
     private static final String STANDINGS = "https://site.api.espn.com/apis/v2/sports/football/nfl/standings";
-    /** ESPN's core API: the betting futures shown on espn.com/nfl/futures. */
-    private static final String CORE = "https://sports.core.api.espn.com/v2/sports/football/leagues/nfl";
     private static final String CFB_SITE = "https://site.api.espn.com/apis/site/v2/sports/football/college-football";
-    private static final String CFB_CORE = "https://sports.core.api.espn.com/v2/sports/football/leagues/college-football";
     /** ESPN's group id for FBS (the top division, which plays in the CFP). */
     private static final int FBS = 80;
-    private static final Pattern TEAM_REF = Pattern.compile("/teams/(\\d+)");
 
     private final RestTemplate http;
     private final ObjectMapper json;
@@ -61,7 +54,7 @@ public class EspnClient {
     /** state is "pre", "in" or "post". detail is ESPN's short status, e.g. "Final" or "Q3 5:21". */
     /** headline is ESPN's note on the game, e.g. "College Football Playoff Quarterfinal at the Rose Bowl". */
     public record Game(String id, String date, String state, String detail, boolean completed, Side away, Side home,
-                       String headline) {
+                       String headline, boolean neutral) {
 
         boolean bothTeamsKnown() { return away.teamId() != null && home.teamId() != null; }
 
@@ -86,13 +79,6 @@ public class EspnClient {
 
     /** An FBS team, for the commissioner's "add a CFP team" picker. */
     public record TeamInfo(long espnId, String abbreviation, String displayName, String shortName) {}
-
-    /**
-     * One futures market, e.g. "NFL - Super Bowl Winner" (type "winLeague"), the
-     * two conference winner markets (type "winConference"), or "NFL - To Make the
-     * Playoffs" (no type). odds maps ESPN team id to American odds (+400, -150).
-     */
-    public record FuturesMarket(String name, String type, String provider, Map<Long, Integer> odds) {}
 
     public List<StandingRow> standings(int season) {
         JsonNode root = get(STANDINGS + "?season=" + season);
@@ -159,6 +145,37 @@ public class EspnClient {
         return out;
     }
 
+    /**
+     * One week's games for a league: seasonType 2 is the regular season, 3 the
+     * postseason. Week 0 means the whole season type (used for college bowl
+     * season). College is limited to FBS games, which include FBS teams' games
+     * against FCS opponents.
+     */
+    public Scoreboard weekGames(String league, int season, int seasonType, int week) {
+        String w = week > 0 ? "&week=" + week : "";
+        if (League.CFB.equals(league)) {
+            return scoreboard(CFB_SITE + "/scoreboard?seasontype=" + seasonType + w
+                + "&dates=" + season + "&groups=" + FBS + "&limit=400");
+        }
+        return scoreboard(SITE + "/scoreboard?seasontype=" + seasonType + w + "&dates=" + season);
+    }
+
+    /** NFL team id to its division, e.g. "AFC EAST". */
+    public Map<Long, String> nflDivisions(int season) {
+        JsonNode root = get(STANDINGS + "?season=" + season + "&level=3");
+        Map<Long, String> out = new java.util.HashMap<>();
+        for (JsonNode conf : root.path("children")) {
+            String c = conf.path("abbreviation").asText();
+            for (JsonNode div : conf.path("children")) {
+                String name = c + " " + div.path("abbreviation").asText(div.path("name").asText());
+                for (JsonNode e : div.path("standings").path("entries")) {
+                    out.put(e.path("team").path("id").asLong(), name);
+                }
+            }
+        }
+        return out;
+    }
+
     /** Every college team ESPN lists (about 760, all divisions), so any CFP team can be found. */
     public List<TeamInfo> fbsTeams() {
         // ESPN ignores the FBS filter here and caps the list at the limit, so ask for all of them.
@@ -170,45 +187,6 @@ public class EspnClient {
                 team.path("displayName").asText(), team.path("shortDisplayName").asText()));
         }
         return out;
-    }
-
-    /** Every futures market ESPN lists for the league and season, using the first sportsbook in each. */
-    public List<FuturesMarket> futures(String league, int season) {
-        return futuresFrom((League.CFB.equals(league) ? CFB_CORE : CORE) + "/seasons/" + season + "/futures?limit=100");
-    }
-
-    /** Every NFL futures market ESPN lists for the season, using the first sportsbook in each. */
-    public List<FuturesMarket> futures(int season) {
-        return futuresFrom(CORE + "/seasons/" + season + "/futures?limit=100");
-    }
-
-    private List<FuturesMarket> futuresFrom(String url) {
-        JsonNode root = get(url);
-        List<FuturesMarket> markets = new ArrayList<>();
-        for (JsonNode item : root.path("items")) {
-            JsonNode book = item.path("futures").path(0);
-            Map<Long, Integer> odds = new LinkedHashMap<>();
-            for (JsonNode entry : book.path("books")) {
-                Matcher m = TEAM_REF.matcher(entry.path("team").path("$ref").asText(""));
-                Integer american = parseAmerican(entry.path("value").asText(""));
-                if (m.find() && american != null) odds.put(Long.parseLong(m.group(1)), american);
-            }
-            markets.add(new FuturesMarket(item.path("name").asText(""), item.path("type").asText(""),
-                book.path("provider").path("name").asText(""), odds));
-        }
-        return markets;
-    }
-
-    /** "+400" -> 400, "-150" -> -150, "EVEN" -> 100; anything else -> null. */
-    static Integer parseAmerican(String v) {
-        String s = v.trim();
-        if (s.equalsIgnoreCase("EVEN") || s.equalsIgnoreCase("EV")) return 100;
-        try {
-            int n = Integer.parseInt(s.startsWith("+") ? s.substring(1) : s);
-            return Math.abs(n) >= 100 ? n : null;
-        } catch (NumberFormatException e) {
-            return null;
-        }
     }
 
     private Scoreboard scoreboard(String url) {
@@ -233,7 +211,7 @@ public class EspnClient {
             if (home == null || away == null) continue;
             games.add(new Game(ev.path("id").asText(), ev.path("date").asText(), type.path("state").asText(),
                 type.path("shortDetail").asText(), type.path("completed").asBoolean(false), away, home,
-                comp.path("notes").path(0).path("headline").asText("")));
+                comp.path("notes").path(0).path("headline").asText(""), comp.path("neutralSite").asBoolean(false)));
         }
         return new Scoreboard(root.path("season").path("year").asInt(0), root.path("season").path("type").asInt(0),
             root.path("week").path("number").asInt(0), games);
