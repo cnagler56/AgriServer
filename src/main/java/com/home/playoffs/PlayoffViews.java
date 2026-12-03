@@ -40,8 +40,8 @@ public final class PlayoffViews {
     /**
      * status: REGULAR_SEASON, IN_PLAYOFFS, ELIMINATED, MISSED_PLAYOFFS or CHAMPION.
      * earned: points per share locked in so far. maxPossible: the most it can still pay.
-     * expectedValue: what a share is worth on average going by the betting odds, and
-     * chance*: the chance of earning each level (0 to 1). All null when no odds are loaded.
+     * expectedValue: what a share is worth on average going by our power-rating model, and
+     * chance*: the chance of earning each level (0 to 1). All null until the model has loaded.
      */
     public record TeamRow(
         long id,
@@ -79,7 +79,7 @@ public final class PlayoffViews {
         /* "NFL" or "CFB". */
         String league) {}
 
-    /** Where expected values come from. Both null until odds have been loaded. */
+    /** Where expected values come from. Both null until the model has loaded. */
     public record OddsInfo(String source, Instant updatedAt) {}
 
     public record MarketView(RulesView rules, AccountView account, OddsInfo odds, List<TeamRow> teams) {}
