@@ -21,8 +21,10 @@ public class PlayoffDirectController {
 
     private final PlayoffAuthService auth;
     private final PlayoffDirectService direct;
+    private final PlayoffRateLimiter limits;
 
-    public PlayoffDirectController(PlayoffAuthService auth, PlayoffDirectService direct) {
+    public PlayoffDirectController(PlayoffAuthService auth, PlayoffDirectService direct, PlayoffRateLimiter limits) {
+        this.limits = limits;
         this.auth = auth;
         this.direct = direct;
     }
@@ -40,6 +42,7 @@ public class PlayoffDirectController {
     public OfferView send(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                           @RequestBody SendRequest req) {
         PlayoffUser p = auth.requirePlayer(token);
+        limits.check(PlayoffRateLimiter.TRADING, p.getId());
         return direct.send(p.getId(), req.toPlayerId(), req.teamId(), req.instrument(), req.side(), req.price(),
             req.quantity(), req.hours(), req.note());
     }
@@ -47,7 +50,9 @@ public class PlayoffDirectController {
     @PostMapping("/{offerId}/accept")
     public Map<String, String> accept(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                       @PathVariable Long offerId) {
-        return Map.of("message", direct.accept(auth.requirePlayer(token).getId(), offerId));
+        Long id = auth.requirePlayer(token).getId();
+        limits.check(PlayoffRateLimiter.TRADING, id);
+        return Map.of("message", direct.accept(id, offerId));
     }
 
     @PostMapping("/{offerId}/decline")

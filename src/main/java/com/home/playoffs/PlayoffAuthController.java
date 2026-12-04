@@ -1,5 +1,7 @@
 package com.home.playoffs;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import java.time.Duration;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -29,13 +31,15 @@ public class PlayoffAuthController {
     private static final String COOKIE_PATH = "/playoffs";
 
     private final PlayoffAuthService auth;
+    private final PlayoffRateLimiter limits;
 
     @Value("${APP_COOKIE_SAMESITE:Lax}")
     private String cookieSameSite;
     @Value("${APP_COOKIE_SECURE:false}")
     private boolean cookieSecure;
 
-    public PlayoffAuthController(PlayoffAuthService auth) {
+    public PlayoffAuthController(PlayoffAuthService auth, PlayoffRateLimiter limits) {
+        this.limits = limits;
         this.auth = auth;
     }
 
@@ -50,15 +54,34 @@ public class PlayoffAuthController {
 
     public record LoginRequest(String email, String password) {}
 
+    /** Whether new accounts can be made right now, so the sign-up form can say so before anyone fills it in. */
+    public record SignupStatus(boolean open, String message) {}
+
+    @GetMapping("/signup-status")
+    public SignupStatus signupStatus() {
+        boolean open = auth.signupOpen();
+        return new SignupStatus(open, open ? null : PlayoffAuthService.FULL_MESSAGE);
+    }
+
     @PostMapping("/register")
-    public ResponseEntity<PlayerView> register(@RequestBody RegisterRequest req) {
+    public ResponseEntity<PlayerView> register(@RequestBody RegisterRequest req, HttpServletRequest http) {
+        limits.check(PlayoffRateLimiter.SIGN_UP, PlayoffRateLimiter.clientAddress(http));
         PlayoffUser u = auth.register(req.email(), req.displayName(), req.password());
         return withSession(u);
     }
 
     @PostMapping("/login")
-    public ResponseEntity<PlayerView> login(@RequestBody LoginRequest req) {
-        PlayoffUser u = auth.login(req.email(), req.password());
+    public ResponseEntity<PlayerView> login(@RequestBody LoginRequest req, HttpServletRequest http) {
+        limits.check(PlayoffRateLimiter.SIGN_IN_ADDRESS, PlayoffRateLimiter.clientAddress(http));
+        String account = req.email() == null ? "" : req.email().trim().toLowerCase();
+        limits.peek(PlayoffRateLimiter.SIGN_IN_EMAIL, account);
+        PlayoffUser u;
+        try {
+            u = auth.login(req.email(), req.password());
+        } catch (PlayoffException e) {
+            limits.record(PlayoffRateLimiter.SIGN_IN_EMAIL, account);
+            throw e;
+        }
         return withSession(u);
     }
 

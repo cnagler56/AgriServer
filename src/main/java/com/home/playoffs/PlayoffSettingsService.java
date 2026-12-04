@@ -13,6 +13,8 @@ import org.springframework.stereotype.Service;
 public class PlayoffSettingsService {
 
     static final long SETTINGS_ID = 1L;
+    /** Sign-up closes at this many players until the commissioner raises it, to keep hosting costs predictable. */
+    static final long DEFAULT_MAX_PLAYERS = 150;
     static final long DEFAULT_STARTING_POINTS = 1_000_000;
     // A champion's share pays 10,000 in total.
     static final long DEFAULT_PAYOUT_PLAYOFFS = 1_000;
@@ -54,6 +56,7 @@ public class PlayoffSettingsService {
         if (s.getHouseMaxShares() == null) { s.setHouseMaxShares(40L); changed = true; }
         if (s.getHouseMaxPosition() == null) { s.setHouseMaxPosition(300L); changed = true; }
         if (s.getHouseBankroll() == null) { s.setHouseBankroll(100_000_000L); changed = true; }
+        if (s.getMaxPlayers() == null) { s.setMaxPlayers(DEFAULT_MAX_PLAYERS); changed = true; }
         return changed ? repo.save(s) : s;
     }
 

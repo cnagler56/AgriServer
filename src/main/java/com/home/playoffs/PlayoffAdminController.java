@@ -62,7 +62,8 @@ public class PlayoffAdminController {
         Long houseSpreadPercent,
         Long houseMinShares,
         Long houseMaxShares,
-        Long houseMaxPosition) {}
+        Long houseMaxPosition,
+        Long maxPlayers) {}
 
     private AdminView adminView() {
         PlayoffSettings s = settings.get();
@@ -74,7 +75,8 @@ public class PlayoffAdminController {
             s.getHouseMaxShares(), s.getHouseMaxPosition(), s.getHouseBankroll(),
             p == null ? null : p.account().points(), p == null ? null : p.account().estimatedValue(),
             quotes, p == null ? 0 : p.positions().size());
-        return new AdminView(market.rules(s), market.teamRows(), hv);
+        return new AdminView(market.rules(s), market.teamRows(), hv,
+            new PlayoffViews.PlayersView(auth.playerCount(), s.getMaxPlayers()));
     }
 
     /** Every player's open order, grouped by player on the page, so the House can trade against any of them. */
@@ -127,6 +129,7 @@ public class PlayoffAdminController {
         checkNonNegative("House smallest quote", u.houseMinShares(), 1);
         checkNonNegative("House largest quote", u.houseMaxShares(), 1);
         checkNonNegative("House position limit", u.houseMaxPosition(), 1);
+        checkNonNegative("Maximum players", u.maxPlayers(), 1);
         if (Boolean.FALSE.equals(u.fieldSet()) && Boolean.TRUE.equals(settings.get().getFieldSet()))
             throw PlayoffException.badRequest("The playoff field can't be un-set: teams that missed have already been paid out.");
 
@@ -146,6 +149,7 @@ public class PlayoffAdminController {
             if (u.houseMinShares() != null) s.setHouseMinShares(u.houseMinShares());
             if (u.houseMaxShares() != null) s.setHouseMaxShares(u.houseMaxShares());
             if (u.houseMaxPosition() != null) s.setHouseMaxPosition(u.houseMaxPosition());
+            if (u.maxPlayers() != null) s.setMaxPlayers(u.maxPlayers());
             if (s.getHouseMinShares() > s.getHouseMaxShares())
                 throw PlayoffException.badRequest("The House's smallest quote can't be bigger than its largest.");
             if (settings.maxValue(s) < 1) throw PlayoffException.badRequest("At least one payout must be above 0.");
