@@ -32,13 +32,16 @@ public class PlayoffAuthController {
 
     private final PlayoffAuthService auth;
     private final PlayoffRateLimiter limits;
+    private final PlayoffPasswordResetService resets;
 
     @Value("${APP_COOKIE_SAMESITE:Lax}")
     private String cookieSameSite;
     @Value("${APP_COOKIE_SECURE:false}")
     private boolean cookieSecure;
 
-    public PlayoffAuthController(PlayoffAuthService auth, PlayoffRateLimiter limits) {
+    public PlayoffAuthController(PlayoffAuthService auth, PlayoffRateLimiter limits,
+                                 PlayoffPasswordResetService resets) {
+        this.resets = resets;
         this.limits = limits;
         this.auth = auth;
     }
@@ -83,6 +86,28 @@ public class PlayoffAuthController {
             throw e;
         }
         return withSession(u);
+    }
+
+    public record ForgotRequest(String email) {}
+
+    public record ResetRequest(String token, String password) {}
+
+    /** Always 204, whether or not the email has an account. */
+    @PostMapping("/forgot-password")
+    public ResponseEntity<Void> forgotPassword(@RequestBody ForgotRequest req, HttpServletRequest http) {
+        limits.check(PlayoffRateLimiter.RESET_ADDRESS, PlayoffRateLimiter.clientAddress(http));
+        String account = req.email() == null ? "" : req.email().trim().toLowerCase();
+        limits.check(PlayoffRateLimiter.RESET_EMAIL, account);
+        resets.requestReset(req.email());
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Sets the new password. The player signs in again afterwards (all their sessions are ended). */
+    @PostMapping("/reset-password")
+    public ResponseEntity<Void> resetPassword(@RequestBody ResetRequest req, HttpServletRequest http) {
+        limits.check(PlayoffRateLimiter.RESET_ADDRESS, PlayoffRateLimiter.clientAddress(http));
+        resets.resetPassword(req.token(), req.password());
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/me")

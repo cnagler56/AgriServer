@@ -28,6 +28,12 @@ public class PlayoffRateLimiter {
     /** Wrong passwords per account (successful sign-ins don't count). */
     public static final Limit SIGN_IN_EMAIL = new Limit("login-email", 10, 900,
         "Too many sign-in attempts for that account. Wait a few minutes and try again.");
+    /** "Forgot password" requests per internet address. */
+    public static final Limit RESET_ADDRESS = new Limit("reset-ip", 10, 3600,
+        "Too many password reset requests. Try again later.");
+    /** Reset emails per account, so nobody can flood one person's inbox. */
+    public static final Limit RESET_EMAIL = new Limit("reset-email", 3, 3600,
+        "Too many password reset requests for that account. Check your email for the last link, or try again later.");
     /** Orders, quotes, cancels and direct bids and offers, per player. A two-sided quote counts once. */
     public static final Limit TRADING = new Limit("trade", 30, 60,
         "You're sending orders very fast. Wait a moment and try again.");
