@@ -47,10 +47,12 @@ public class PlayoffAuthController {
     }
 
     /** What the browser sees about a player. Never includes the password hash. */
-    public record PlayerView(Long id, String displayName, String email, boolean admin) {}
+    /** showWelcome: the player hasn't closed the first-visit "how it works" popup yet. */
+    public record PlayerView(Long id, String displayName, String email, boolean admin, boolean showWelcome) {}
 
     private PlayerView view(PlayoffUser u) {
-        return new PlayerView(u.getId(), u.getDisplayName(), u.getEmail(), auth.isAdmin(u));
+        return new PlayerView(u.getId(), u.getDisplayName(), u.getEmail(), auth.isAdmin(u),
+            u.getWelcomeSeenAt() == null);
     }
 
     public record RegisterRequest(String email, String displayName, String password) {}
@@ -115,6 +117,12 @@ public class PlayoffAuthController {
         return auth.findPlayerByToken(token)
             .map(u -> ResponseEntity.ok(view(u)))
             .orElseGet(() -> ResponseEntity.status(401).build());
+    }
+
+    @PostMapping("/welcome-seen")
+    public ResponseEntity<Void> welcomeSeen(@CookieValue(name = COOKIE_NAME, required = false) String token) {
+        auth.markWelcomeSeen(auth.requirePlayer(token));
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/logout")

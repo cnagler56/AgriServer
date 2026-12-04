@@ -125,6 +125,13 @@ public class PlayoffAuthService {
             .orElseThrow(() -> new PlayoffException(HttpStatus.UNAUTHORIZED, "Invalid email or password."));
     }
 
+    /** Records that the player has closed the first-visit welcome popup, so it doesn't show again. */
+    public void markWelcomeSeen(PlayoffUser u) {
+        if (u.getWelcomeSeenAt() != null) return;
+        u.setWelcomeSeenAt(LocalDateTime.now());
+        users.save(u);
+    }
+
     public String createSession(Long playerId) {
         PlayoffSession s = new PlayoffSession();
         s.setToken(randomToken());
