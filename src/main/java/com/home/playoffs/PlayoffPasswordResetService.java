@@ -7,7 +7,10 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
+import jakarta.annotation.PreDestroy;
 import jakarta.transaction.Transactional;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -39,6 +42,16 @@ public class PlayoffPasswordResetService {
     private final PasswordEncoder passwordEncoder;
     private final EmailService email;
     private final SecureRandom random = new SecureRandom();
+    /**
+     * Sends reset emails off the request thread, so the form answers at once
+     * even when the mail provider is slow or down, and the response time doesn't
+     * show whether the email belongs to an account.
+     */
+    private final ExecutorService mailer = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "playoffs-reset-mail");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Value("${app.frontend.url:http://localhost:3000}")
     private String frontendUrl;
@@ -78,12 +91,24 @@ public class PlayoffPasswordResetService {
         resets.save(r);
 
         String link = frontendUrl + "/teamexchange/reset-password?token=" + token;
-        email.send(u.getEmail(), "Reset your Team Exchange password",
-            "Hi " + u.getDisplayName() + ",\n\n"
-                + "Someone asked to reset the password for your Team Exchange account. "
-                + "To choose a new one, open this link within " + LINK_MINUTES + " minutes:\n\n"
-                + link + "\n\n"
-                + "If you didn't ask for this, you can ignore this email. Your password won't change.\n");
+        String to = u.getEmail();
+        String body = "Hi " + u.getDisplayName() + ",\n\n"
+            + "Someone asked to reset the password for your Team Exchange account. "
+            + "To choose a new one, open this link within " + LINK_MINUTES + " minutes:\n\n"
+            + link + "\n\n"
+            + "If you didn't ask for this, you can ignore this email. Your password won't change.\n";
+        mailer.execute(() -> {
+            try {
+                email.send(to, "Reset your Team Exchange password", body);
+            } catch (RuntimeException e) {
+                System.err.println("[PLAYOFFS] reset email to " + to + " failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PreDestroy
+    void stopMailer() {
+        mailer.shutdown();
     }
 
     /** Sets a new password from a reset link, uses up the link and signs the player out everywhere. */
