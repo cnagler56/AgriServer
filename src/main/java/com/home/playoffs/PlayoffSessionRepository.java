@@ -17,6 +17,10 @@ public interface PlayoffSessionRepository extends JpaRepository<PlayoffSession, 
     void deleteByToken(String token);
 
     @Modifying
+    @Query("DELETE FROM PlayoffSession s WHERE s.playerId = :playerId")
+    int deleteByPlayerId(@Param("playerId") Long playerId);
+
+    @Modifying
     @Query("DELETE FROM PlayoffSession s WHERE s.expiresAt < :now")
     int deleteExpiredBefore(@Param("now") LocalDateTime now);
 }
