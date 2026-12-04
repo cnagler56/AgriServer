@@ -57,6 +57,9 @@ public class PlayoffSettings {
     /** Points the House's account starts with. */
     private Long houseBankroll;
 
+    /** Most player accounts allowed (the House doesn't count). Sign-up closes once reached; existing players are unaffected. */
+    private Long maxPlayers;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
 
@@ -112,5 +115,8 @@ public class PlayoffSettings {
 
     public Long getHouseBankroll() { return houseBankroll; }
     public void setHouseBankroll(Long v) { this.houseBankroll = v; }
+
+    public Long getMaxPlayers() { return maxPlayers; }
+    public void setMaxPlayers(Long v) { this.maxPlayers = v; }
     public void setLastSyncMessage(String lastSyncMessage) { this.lastSyncMessage = lastSyncMessage; }
 }

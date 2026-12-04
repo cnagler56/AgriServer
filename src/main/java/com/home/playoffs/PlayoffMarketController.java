@@ -32,10 +32,12 @@ public class PlayoffMarketController {
     private final PlayoffScoresService scores;
     private final PlayoffSettingsService settings;
     private final PlayoffHouseService house;
+    private final PlayoffRateLimiter limits;
 
     public PlayoffMarketController(PlayoffAuthService auth, PlayoffMarketService market, PlayoffSyncService sync,
                                    PlayoffScoresService scores, PlayoffSettingsService settings,
-                                   PlayoffHouseService house) {
+                                   PlayoffHouseService house, PlayoffRateLimiter limits) {
+        this.limits = limits;
         this.house = house;
         this.auth = auth;
         this.market = market;
@@ -82,6 +84,7 @@ public class PlayoffMarketController {
     public PlaceResult placeOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                   @RequestBody OrderRequest req) {
         PlayoffUser p = auth.requirePlayer(token);
+        limits.check(PlayoffRateLimiter.TRADING, p.getId());
         return market.placeOrder(p.getId(), req.teamId(), req.instrument(), req.side(), req.price(), req.quantity(),
             Boolean.TRUE.equals(req.immediateOnly()));
     }
@@ -90,6 +93,7 @@ public class PlayoffMarketController {
     public QuoteResult placeQuote(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                   @RequestBody QuoteRequest req) {
         PlayoffUser p = auth.requirePlayer(token);
+        limits.check(PlayoffRateLimiter.TRADING, p.getId());
         return market.placeQuote(p.getId(), req.teamId(), req.instrument(), req.bidPrice(), req.bidQuantity(),
             req.offerPrice(), req.offerQuantity());
     }
@@ -98,6 +102,7 @@ public class PlayoffMarketController {
     public ResponseEntity<Void> cancelOrder(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                                             @PathVariable Long orderId) {
         PlayoffUser p = auth.requirePlayer(token);
+        limits.check(PlayoffRateLimiter.TRADING, p.getId());
         market.cancelOrder(p.getId(), orderId);
         return ResponseEntity.noContent().build();
     }

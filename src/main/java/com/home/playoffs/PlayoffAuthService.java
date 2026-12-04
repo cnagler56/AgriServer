@@ -34,6 +34,7 @@ public class PlayoffAuthService {
     private final PlayoffUserRepository users;
     private final PlayoffSessionRepository sessions;
     private final PasswordEncoder passwordEncoder;
+    private final PlayoffSettingsService settings;
     private final SecureRandom random = new SecureRandom();
     private final Set<String> adminEmails;
 
@@ -42,8 +43,9 @@ public class PlayoffAuthService {
      *        (admin) pages, from the PLAYOFFS_ADMIN_EMAILS environment variable.
      */
     public PlayoffAuthService(PlayoffUserRepository users, PlayoffSessionRepository sessions,
-                              PasswordEncoder passwordEncoder,
+                              PasswordEncoder passwordEncoder, PlayoffSettingsService settings,
                               @Value("${PLAYOFFS_ADMIN_EMAILS:}") String adminEmails) {
+        this.settings = settings;
         this.users = users;
         this.sessions = sessions;
         this.passwordEncoder = passwordEncoder;
@@ -70,7 +72,21 @@ public class PlayoffAuthService {
         return u;
     }
 
-    public PlayoffUser register(String email, String displayName, String password) {
+    /** Player accounts, not counting the House. */
+    public long playerCount() {
+        long n = users.count();
+        return users.findByEmail(PlayoffHouseService.HOUSE_EMAIL).isPresent() ? n - 1 : n;
+    }
+
+    /** Whether there's room for another player under the commissioner's limit. */
+    public boolean signupOpen() {
+        return playerCount() < settings.get().getMaxPlayers();
+    }
+
+    static final String FULL_MESSAGE = "Team Exchange is full right now, so new accounts are closed. Check back later.";
+
+    /** Synchronized so two sign-ups at once can't both take the last place. */
+    public synchronized PlayoffUser register(String email, String displayName, String password) {
         String cleanEmail = normalizeEmail(email);
         String cleanName = displayName == null ? "" : displayName.trim();
 
@@ -90,6 +106,9 @@ public class PlayoffAuthService {
         // The House's account is created by the server, never through sign-up.
         if (PlayoffHouseService.HOUSE_EMAIL.equals(cleanEmail))
             throw new PlayoffException(HttpStatus.CONFLICT, "An account with that email already exists.");
+        // The commissioner can always sign up, so a full game can't lock them out.
+        if (!signupOpen() && !adminEmails.contains(cleanEmail))
+            throw new PlayoffException(HttpStatus.FORBIDDEN, FULL_MESSAGE);
 
         PlayoffUser u = new PlayoffUser();
         u.setEmail(cleanEmail);

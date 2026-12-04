@@ -180,7 +180,10 @@ public final class PlayoffViews {
     /** Result of posting a quote. A side that wasn't part of the quote is null. */
     public record QuoteResult(PlaceResult bid, PlaceResult offer) {}
 
-    public record AdminView(RulesView rules, List<TeamRow> teams, HouseView house) {}
+    public record AdminView(RulesView rules, List<TeamRow> teams, HouseView house, PlayersView players) {}
+
+    /** How many player accounts there are (not counting the House), and the commissioner's limit. */
+    public record PlayersView(long count, long maxPlayers) {}
 
     /**
      * A player's open order, for the commissioner. fairValue: what one unit is
