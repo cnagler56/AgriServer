@@ -796,7 +796,10 @@ public class PlayoffMarketService {
             return rows;
         }
 
+        /** A guest (playerId null) sees the points a new account starts with. */
         AccountView account(Long playerId) {
+            if (playerId == null)
+                return new AccountView(s.getStartingPoints(), 0, 0, s.getStartingPoints(), s.getStartingPoints());
             long cash = cashOf(playerId, s);
             Commitments c = commitments(playerId, max, null);
             long positionsValue = 0;
@@ -846,6 +849,7 @@ public class PlayoffMarketService {
 
     /** The player's shares by team. */
     private Map<Long, Long> myShares(Long playerId) {
+        if (playerId == null) return Map.of();
         return positions.findByPlayerId(playerId).stream()
             .filter(p -> Instrument.SHARES_CODE.equals(p.getInstrument()))
             .collect(Collectors.toMap(PlayoffPosition::getTeamId, PlayoffPosition::getQuantity));
@@ -853,10 +857,12 @@ public class PlayoffMarketService {
 
     /** The player's positions by book (shares and options). */
     private Map<String, Long> myBooks(Long playerId) {
+        if (playerId == null) return Map.of();
         return positions.findByPlayerId(playerId).stream()
             .collect(Collectors.toMap(p -> bookKey(p.getTeamId(), p.getInstrument()), PlayoffPosition::getQuantity));
     }
 
+    /** playerId null: a guest who isn't signed in, shown the market with no positions or orders of their own. */
     public MarketView marketView(Long playerId) {
         oddsService.ensureLoaded();
         PlayoffSettings s = settings.get();
@@ -888,7 +894,8 @@ public class PlayoffMarketService {
             List<TradeView> recent = trades.findTop25ByTeamIdAndInstrumentOrderByIdDesc(teamId, inst.code()).stream()
                 .map(x -> new TradeView(x.getPrice(), x.getQuantity(), instant(x.getCreatedAt())))
                 .toList();
-            List<OrderView> myOrders = orders.findByPlayerIdAndTeamIdAndStatus(playerId, teamId, Status.OPEN).stream()
+            List<OrderView> myOrders = playerId == null ? List.of()
+                : orders.findByPlayerIdAndTeamIdAndStatus(playerId, teamId, Status.OPEN).stream()
                 .sorted(Comparator.comparing((PlayoffOrder o) -> Instrument.parse(o.getInstrument()).kind())
                     .thenComparing(o -> Instrument.parse(o.getInstrument()).strike())
                     .thenComparing(PlayoffOrder::getSide)
