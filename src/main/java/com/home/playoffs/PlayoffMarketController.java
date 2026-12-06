@@ -1,5 +1,7 @@
 package com.home.playoffs;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import java.util.List;
 
 import org.springframework.http.ResponseEntity;
@@ -57,9 +59,21 @@ public class PlayoffMarketController {
     public record QuoteRequest(Long teamId, String instrument, Long bidPrice, Long bidQuantity,
                                Long offerPrice, Long offerQuantity) {}
 
+    /**
+     * The signed-in player's id, or null for a guest looking around before making
+     * an account. Guests are limited per internet address instead of per player.
+     */
+    private Long viewer(String token, HttpServletRequest http) {
+        PlayoffUser p = auth.findPlayerByToken(token).orElse(null);
+        if (p == null) limits.check(PlayoffRateLimiter.GUEST_READS, PlayoffRateLimiter.clientAddress(http));
+        return p == null ? null : p.getId();
+    }
+
+    /** Open to guests: anyone can look at the market; trading needs an account. */
     @GetMapping("/market")
-    public MarketView market(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
-        PlayoffUser p = auth.requirePlayer(token);
+    public MarketView market(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                             HttpServletRequest http) {
+        Long viewer = viewer(token, http);
         // The very first visit has no teams yet; load them before answering.
         if (!sync.hasTeams()) {
             try { sync.syncNow(); } catch (PlayoffException ignored) { /* show an empty market with the sync message */ }
@@ -67,17 +81,18 @@ public class PlayoffMarketController {
             sync.syncIfStale();
         }
         house.refreshSoon();
-        return market.marketView(p.getId());
+        return market.marketView(viewer);
     }
 
     @GetMapping("/teams/{teamId}")
     public TeamView team(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
                          @PathVariable Long teamId,
-                         @RequestParam(required = false) String instrument) {
-        PlayoffUser p = auth.requirePlayer(token);
+                         @RequestParam(required = false) String instrument,
+                         HttpServletRequest http) {
+        Long viewer = viewer(token, http);
         sync.syncIfStale();
         house.refreshSoon();
-        return market.teamView(p.getId(), teamId, instrument);
+        return market.teamView(viewer, teamId, instrument);
     }
 
     @PostMapping("/orders")
@@ -122,14 +137,16 @@ public class PlayoffMarketController {
 
     @GetMapping("/scores")
     public PlayoffScoresService.ScoresView scores(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
-                                                  @RequestParam(defaultValue = "NFL") String league) {
-        auth.requirePlayer(token);
+                                                  @RequestParam(defaultValue = "NFL") String league,
+                                                  HttpServletRequest http) {
+        viewer(token, http);
         return scores.current(league);
     }
 
     @GetMapping("/rules")
-    public RulesView rules(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
-        auth.requirePlayer(token);
+    public RulesView rules(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+                           HttpServletRequest http) {
+        viewer(token, http);
         return market.rules(settings.get());
     }
 }

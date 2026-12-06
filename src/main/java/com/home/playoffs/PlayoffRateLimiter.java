@@ -34,6 +34,9 @@ public class PlayoffRateLimiter {
     /** Reset emails per account, so nobody can flood one person's inbox. */
     public static final Limit RESET_EMAIL = new Limit("reset-email", 3, 3600,
         "Too many password reset requests for that account. Check your email for the last link, or try again later.");
+    /** Pages read by visitors who aren't signed in, per internet address. Generous: the market refreshes itself. */
+    public static final Limit GUEST_READS = new Limit("guest-read", 240, 60,
+        "Too many requests. Wait a moment and try again, or sign in.");
     /** Orders, quotes, cancels and direct bids and offers, per player. A two-sided quote counts once. */
     public static final Limit TRADING = new Limit("trade", 30, 60,
         "You're sending orders very fast. Wait a moment and try again.");
