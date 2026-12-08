@@ -208,6 +208,15 @@ public class PlayoffAdminController {
         return adminView();
     }
 
+    /** Any player's positions, open orders and payouts, read-only. */
+    @GetMapping("/players/{playerId}/portfolio")
+    public PlayoffViews.PlayerPortfolioView playerPortfolio(
+            @CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token,
+            @PathVariable Long playerId) {
+        auth.requireAdmin(token);
+        return market.playerPortfolio(playerId);
+    }
+
     @PostMapping("/sync")
     public Map<String, String> syncNow(@CookieValue(name = PlayoffAuthController.COOKIE_NAME, required = false) String token) {
         auth.requireAdmin(token);

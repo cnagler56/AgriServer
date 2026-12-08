@@ -13,6 +13,9 @@ public interface PlayoffTradeRepository extends JpaRepository<PlayoffTrade, Long
 
     boolean existsByTeamId(Long teamId);
 
+    /** Every trade a player was on either side of, oldest first (for their average prices). */
+    List<PlayoffTrade> findByBuyerIdOrSellerIdOrderByIdAsc(Long buyerId, Long sellerId);
+
     /** The most recent trade in each team's shares and each of its options. */
     @Query("SELECT t FROM PlayoffTrade t WHERE t.id IN (SELECT MAX(t2.id) FROM PlayoffTrade t2 GROUP BY t2.teamId, t2.instrument)")
     List<PlayoffTrade> findLatestPerBook();
