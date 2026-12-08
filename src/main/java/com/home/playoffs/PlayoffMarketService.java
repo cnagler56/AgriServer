@@ -930,6 +930,7 @@ public class PlayoffMarketService {
             Snapshot snap = new Snapshot(s);
             snap.viewer = playerId;
             Map<Long, Long> shares = myShares(playerId);
+            Map<String, Long> avg = averagePrices(playerId);
             List<PositionView> held = positions.findByPlayerId(playerId).stream()
                 .filter(p -> snap.teamsById.containsKey(p.getTeamId()))
                 .map(p -> {
@@ -939,7 +940,8 @@ public class PlayoffMarketService {
                     long[] r = snap.range(t, inst);
                     return new PositionView(snap.row(t, shares.getOrDefault(t.getId(), 0L)), inst.code(), inst.label(),
                         p.getQuantity(), mark, p.getQuantity() * mark,
-                        fairValue(t, inst, snap.odds.get(t.getId()), s), r[0], r[1]);
+                        fairValue(t, inst, snap.odds.get(t.getId()), s), r[0], r[1],
+                        avg.get(t.getId() + ":" + p.getInstrument() + ":" + p.getQuantity()));
                 })
                 .sorted(Comparator.comparingLong((PositionView v) -> Math.abs(v.value())).reversed())
                 .toList();
@@ -956,6 +958,44 @@ public class PlayoffMarketService {
                 .toList();
             return new PortfolioView(snap.account(playerId), held, open, paid);
         });
+    }
+
+    /** Any player's portfolio, for the commissioner. */
+    public PlayoffViews.PlayerPortfolioView playerPortfolio(long playerId) {
+        PlayoffUser u = users.findById(playerId)
+            .orElseThrow(() -> PlayoffException.notFound("No player with that id."));
+        return new PlayoffViews.PlayerPortfolioView(u.getId(), u.getDisplayName(), portfolioView(u.getId()));
+    }
+
+    /**
+     * The average price behind each of a player's positions, replayed from
+     * their trades: buying adds to a long at the price paid, selling adds to a
+     * short at the price received, trading the other way closes part of the
+     * position at the same average, and crossing zero starts a new average at
+     * that trade's price. Keyed "teamId:instrument:quantity", so a position
+     * whose replayed quantity doesn't match what's held is left out.
+     */
+    private Map<String, Long> averagePrices(Long playerId) {
+        record Book(long qty, double cost) {}
+        Map<String, Book> books = new HashMap<>();
+        for (PlayoffTrade t : trades.findByBuyerIdOrSellerIdOrderByIdAsc(playerId, playerId)) {
+            if (playerId.equals(t.getBuyerId()) && playerId.equals(t.getSellerId())) continue;
+            long d = playerId.equals(t.getBuyerId()) ? t.getQuantity() : -t.getQuantity();
+            String key = t.getTeamId() + ":" + t.getInstrument();
+            Book b = books.getOrDefault(key, new Book(0, 0));
+            long q = b.qty() + d;
+            double cost;
+            if (b.qty() == 0 || Long.signum(b.qty()) == Long.signum(d)) cost = b.cost() + d * (double) t.getPrice();
+            else if (q == 0) cost = 0;
+            else if (Long.signum(q) == Long.signum(b.qty())) cost = b.cost() / b.qty() * q;
+            else cost = q * (double) t.getPrice();
+            books.put(key, new Book(q, cost));
+        }
+        Map<String, Long> out = new HashMap<>();
+        books.forEach((k, b) -> {
+            if (b.qty() != 0) out.put(k + ":" + b.qty(), Math.round(b.cost() / b.qty()));
+        });
+        return out;
     }
 
     public List<LeaderRow> leaderboard(Long viewerId) {

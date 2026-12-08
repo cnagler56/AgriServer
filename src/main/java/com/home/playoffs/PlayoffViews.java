@@ -153,7 +153,9 @@ public final class PlayoffViews {
     public record PositionView(TeamRow team, String instrument, String instrumentLabel,
                                long quantity, long mark, long value,
                                /* Per unit: our model's fair value (null until loaded), and the least and most it can still pay. */
-                               Long fairValue, long low, long high) {}
+                               Long fairValue, long low, long high,
+                               /* Per unit: the average price paid (long) or received (short) for what's held now. Null if unknown. */
+                               Long avgPrice) {}
 
     public record SettlementView(
         String teamAbbreviation,
@@ -169,6 +171,9 @@ public final class PlayoffViews {
         List<PositionView> positions,
         List<OrderView> openOrders,
         List<SettlementView> settlements) {}
+
+    /** A player's portfolio, for the commissioner. */
+    public record PlayerPortfolioView(long playerId, String displayName, PortfolioView portfolio) {}
 
     public record LeaderRow(int rank, long playerId, String displayName, long estimatedValue, long points, boolean you) {}
 
